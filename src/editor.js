@@ -8,7 +8,13 @@ import { LEVEL_H, WALL_COLORS } from './buildings.js';
 const STORE = 'tw-build-v1';
 
 export class Editor {
-  constructor({ camera, canvas, grid, buildings, onChange }) {
+  constructor({ camera, canvas, grid, buildings, onChange, onGround, onGroundEnd }) {
+    this.onGround = onGround;
+    this.onGroundEnd = onGroundEnd;
+    this.tool = 'blocks';
+    this.brushR = 5;
+    this.painting = false;
+    this.paintClock = 0;
     this.camera = camera;
     this.canvas = canvas;
     this.grid = grid;
@@ -34,6 +40,32 @@ export class Editor {
     this.outline.frustumCulled = false;
     this.outline.visible = false;
 
+    // Brush ring for ground tools.
+    this.ring = new THREE.LineLoop(
+      new THREE.BufferGeometry(),
+      new THREE.LineBasicMaterial({ color: '#ffffff', transparent: true, opacity: 0.8, depthTest: false }),
+    );
+    this.ring.renderOrder = 20;
+    this.ring.frustumCulled = false;
+    this.ring.visible = false;
+
+    this.toolbar = document.createElement('div');
+    this.toolbar.id = 'tools';
+    for (const [id, label] of [
+      ['blocks', 'Blocks'],
+      ['raise', 'Raise'],
+      ['lower', 'Lower'],
+      ['flatten', 'Flatten'],
+      ['smooth', 'Smooth'],
+    ]) {
+      const b = document.createElement('button');
+      b.textContent = label;
+      b.dataset.tool = id;
+      b.addEventListener('click', () => this.setTool(id));
+      this.toolbar.appendChild(b);
+    }
+    document.body.appendChild(this.toolbar);
+
     this.palette = document.createElement('div');
     this.palette.id = 'palette';
     WALL_COLORS.forEach((c, i) => {
@@ -45,9 +77,16 @@ export class Editor {
     });
     document.body.appendChild(this.palette);
     this.setColor(0);
+    this.setTool('blocks');
 
     this.load();
     this.bind();
+  }
+
+  setTool(t) {
+    this.tool = t;
+    [...this.toolbar.children].forEach((b) => b.classList.toggle('on', b.dataset.tool === t));
+    document.body.classList.toggle('ground-tool', t !== 'blocks');
   }
 
   setColor(i) {
@@ -82,6 +121,8 @@ export class Editor {
   exit() {
     this.active = false;
     this.outline.visible = false;
+    this.ring.visible = false;
+    this.painting = false;
     document.body.classList.remove('editing');
   }
 
@@ -95,6 +136,13 @@ export class Editor {
       if (!this.active) return;
       down = { x: e.clientX, y: e.clientY, button: e.button, moved: false, lx: e.clientX, ly: e.clientY };
       c.setPointerCapture(e.pointerId);
+      if (e.button === 0 && this.tool !== 'blocks') {
+        this.setMouse(e);
+        const hit = this.groundHit();
+        this.flatTarget = hit ? hit.length() : null;
+        this.painting = true;
+        this.paintClock = 1;
+      }
     });
     c.addEventListener('pointermove', (e) => {
       if (!this.active) return;
@@ -106,7 +154,7 @@ export class Editor {
       down.ly = e.clientY;
       if (Math.hypot(e.clientX - down.x, e.clientY - down.y) > 5) down.moved = true;
       if (!down.moved) return;
-      if (down.button === 0) this.pan(-dx, dy);
+      if (down.button === 1 || (down.button === 0 && this.tool === 'blocks')) this.pan(-dx, dy);
       else if (down.button === 2) {
         this.turn(-dx * 0.006);
         this.tilt = THREE.MathUtils.clamp(this.tilt - dy * 0.005, 0.15, 1.25);
@@ -116,10 +164,15 @@ export class Editor {
       if (!this.active || !down) return;
       const d = down;
       down = null;
+      if (this.painting) {
+        this.painting = false;
+        this.onGroundEnd?.();
+        return;
+      }
       if (d.moved) return;
       this.setMouse(e);
       this.updateTarget();
-      if (d.button === 0) this.place();
+      if (d.button === 0 && this.tool === 'blocks') this.place();
       if (d.button === 2) this.erase();
     });
     c.addEventListener(
@@ -134,6 +187,13 @@ export class Editor {
     window.addEventListener('keydown', (e) => {
       if (!this.active) return;
       this.keys.add(e.code);
+      if (e.code === 'Tab') {
+        e.preventDefault();
+        const order = ['blocks', 'raise', 'lower', 'flatten', 'smooth'];
+        this.setTool(order[(order.indexOf(this.tool) + (e.shiftKey ? 4 : 1)) % order.length]);
+      }
+      if (e.code === 'Minus') this.brushR = Math.max(2, this.brushR - 1);
+      if (e.code === 'Equal') this.brushR = Math.min(16, this.brushR + 1);
       if (e.code.startsWith('Digit')) {
         const n = Number(e.code.slice(5)) - 1;
         if (n >= 0 && n < WALL_COLORS.length) this.setColor(n);
@@ -198,7 +258,19 @@ export class Editor {
       cam.fov = 55;
       cam.updateProjectionMatrix();
     }
-    this.updateTarget();
+    if (this.tool === 'blocks') {
+      this.ring.visible = false;
+      this.updateTarget();
+    } else {
+      this.outline.visible = false;
+      const hit = this.groundHit();
+      this.drawRing(hit);
+      this.paintClock += dt;
+      if (this.painting && hit && this.paintClock >= 0.07) {
+        this.paintClock = 0;
+        this.onGround?.(hit.clone().normalize(), this.tool, this.brushR, this.flatTarget);
+      }
+    }
     return F;
   }
 
@@ -222,6 +294,39 @@ export class Editor {
       this.target = { add: [v, 0], remove: null };
     }
     this.drawOutline();
+  }
+
+  groundHit() {
+    if (!this.hasMouse) return null;
+    this.camera.updateMatrixWorld();
+    this.raycaster.setFromCamera(this.mouse, this.camera);
+    const t = this.marchGround(this.raycaster.ray, 400);
+    return t === null ? null : this.raycaster.ray.at(t, new THREE.Vector3());
+  }
+
+  drawRing(hit) {
+    if (!hit) {
+      this.ring.visible = false;
+      return;
+    }
+    const n = hit.clone().normalize();
+    const e1 = new THREE.Vector3();
+    const e2 = new THREE.Vector3();
+    tangentBasis(n, e1, e2);
+    const pts = [];
+    const R = hit.length();
+    const d = new THREE.Vector3();
+    for (let i = 0; i < 64; i++) {
+      const a = (i / 64) * Math.PI * 2;
+      d.copy(n)
+        .addScaledVector(e1, (Math.cos(a) * this.brushR) / R)
+        .addScaledVector(e2, (Math.sin(a) * this.brushR) / R)
+        .normalize();
+      const r = Math.max(surfaceRadius(d), SEA_R) + 0.25;
+      pts.push(d.x * r, d.y * r, d.z * r);
+    }
+    this.ring.geometry.setAttribute('position', new THREE.Float32BufferAttribute(pts, 3));
+    this.ring.visible = true;
   }
 
   marchGround(ray, maxT) {
@@ -267,6 +372,10 @@ export class Editor {
     if (base === undefined) base = Math.max(surfaceRadius(g.point(v)), SEA_R + 0.3) + 0.12;
     r0 = base + L * LEVEL_H;
     const r1 = r0 + LEVEL_H;
+    // Same vertical lines as the buildings: along the cluster's up.
+    const refKey = below !== undefined ? v * 64 + L - 1 : t.remove ? t.remove[0] * 64 + t.remove[1] : -1;
+    const upv = this.buildings.upOf?.get(refKey) || g.point(v);
+    const P = (dir, r) => dir.clone().multiplyScalar(base).addScaledVector(upv, r - base);
     // Footprint ring: edge middle → cell centre → next edge middle ...
     const ring = [];
     const pv = g.point(v);
@@ -288,14 +397,16 @@ export class Editor {
     const pts = [];
     const mids = items.map((it) => it.m).sort((a, b) => ang(a) - ang(b));
     const all = [...ring.map((p) => ({ p, a: ang(p) })), ...mids.map((p) => ({ p, a: ang(p) }))].sort((a, b) => a.a - b.a);
+    const push = (q) => pts.push(q.x, q.y, q.z);
     for (const r of [r0 + 0.05, r1]) {
       for (let i = 0; i < all.length; i++) {
-        const a = all[i].p, b = all[(i + 1) % all.length].p;
-        pts.push(a.x * r, a.y * r, a.z * r, b.x * r, b.y * r, b.z * r);
+        push(P(all[i].p, r));
+        push(P(all[(i + 1) % all.length].p, r));
       }
     }
     for (const x of all) {
-      pts.push(x.p.x * (r0 + 0.05), x.p.y * (r0 + 0.05), x.p.z * (r0 + 0.05), x.p.x * r1, x.p.y * r1, x.p.z * r1);
+      push(P(x.p, r0 + 0.05));
+      push(P(x.p, r1));
     }
     const geo = this.outline.geometry;
     geo.setAttribute('position', new THREE.Float32BufferAttribute(pts, 3));

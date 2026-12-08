@@ -6,8 +6,19 @@ import { addWind } from './wind.js';
 export const RADIUS = 140;
 export const SEA = 0; // sea level, as height above RADIUS
 
+// Ground edits from the editor (a function of direction), added last.
+let editOffset = null;
+export function setTerrainOffset(fn) {
+  editOffset = fn;
+}
+
 // Height above RADIUS for a unit direction. Used for both the mesh and collision.
 export function terrainHeight(d) {
+  const h = baseHeight(d);
+  return editOffset ? h + editOffset(d) : h;
+}
+
+function baseHeight(d) {
   const c = fbm(d.x * 1.3 + 3.1, d.y * 1.3 - 1.7, d.z * 1.3 + 0.5, 5, 11);
   let h = c * 22 + 1.6;
   // Ridged mountains, softened: fewer octaves (no fine teeth) and a rounded
@@ -64,6 +75,135 @@ const ROCK_LIGHT = new THREE.Color('#8f877c');
 const SCREE = new THREE.Color('#9a9283');
 const FOREST_FLOOR = new THREE.Color('#3f6330');
 
+
+const _sv = new THREE.Vector3();
+const _sn = new THREE.Vector3();
+const _scol = new THREE.Color();
+const _stmp = new THREE.Color();
+// Colour and rock amount for one terrain vertex (from its height and slope).
+function shadeTerrainVertex(i, pos, normal, colors, rockAttr) {
+  const v = _sv, n = _sn, col = _scol, tmp = _stmp;
+  v.fromBufferAttribute(pos, i);
+  const h = v.length() - RADIUS;
+  v.normalize();
+  n.fromBufferAttribute(normal, i);
+  const slope = n.dot(v); // 1 = flat
+  const patch = fbm(v.x * 9, v.y * 9, v.z * 9, 3, 51) * 0.5 + 0.5;
+  const grain = fbm(v.x * 60, v.y * 60, v.z * 60, 2, 61) * 0.5 + 0.5;
+
+  if (h < SEA - 0.3) {
+    col.copy(WET_SAND).lerp(ROCK_DARK, THREE.MathUtils.clamp(-h / 10, 0, 1));
+  } else if (h < SEA + 1.1) {
+    // Dry sand with soft light/dark drifts; darker and wetter at the water line.
+    const drift = fbm(v.x * 34, v.y * 34, v.z * 34, 2, 57) * 0.5 + 0.5;
+    col.copy(SAND).lerp(SAND_DARK, THREE.MathUtils.smoothstep(drift, 0.4, 0.75) * 0.7);
+    col.lerp(SAND_LIGHT, THREE.MathUtils.smoothstep(grain, 0.55, 0.85) * 0.55);
+    col.lerp(WET_SAND, (1 - THREE.MathUtils.smoothstep(h, SEA - 0.3, SEA + 0.45)) * 0.75);
+  } else {
+    col.copy(GRASS_A).lerp(GRASS_B, patch);
+    col.lerp(MEADOW, THREE.MathUtils.smoothstep(patch, 0.68, 0.9) * 0.7);
+    const forest = fbm(v.x * 4.5 + 2, v.y * 4.5, v.z * 4.5, 3, 71);
+    col.lerp(FOREST_FLOOR, THREE.MathUtils.smoothstep(forest, -0.02, 0.12) * 0.55);
+    const sandBlend = 1 - THREE.MathUtils.smoothstep(h, SEA + 1.0, SEA + 2.4);
+    col.lerp(SAND, sandBlend);
+  }
+  const rockiness = 1 - THREE.MathUtils.smoothstep(slope + (patch - 0.5) * 0.06, 0.72, 0.93);
+  const high = THREE.MathUtils.smoothstep(h, 14, 22);
+  const rockAmt = Math.max(rockiness, high * 0.85);
+  // Rock: layered bands that wobble with the land, warm and cool tones,
+  // lighter along ridge lines.
+  const band = Math.sin(h * 1.25 + patch * 5.0 + grain * 1.5) * 0.5 + 0.5;
+  const ridge = 1 - Math.abs(fbm(v.x * 3.1 + 9.2, v.y * 3.1, v.z * 3.1 - 4.4, 2, 23));
+  tmp.copy(ROCK).lerp(ROCK_WARM, THREE.MathUtils.smoothstep(patch, 0.45, 0.8) * 0.6);
+  tmp.lerp(ROCK_DARK, THREE.MathUtils.smoothstep(band, 0.5, 0.85) * 0.75 + grain * 0.15);
+  tmp.lerp(ROCK_LIGHT, THREE.MathUtils.smoothstep(ridge, 0.82, 0.97) * 0.6);
+  // Loose stone at the foot of steep ground.
+  const scree = THREE.MathUtils.smoothstep(rockiness, 0.15, 0.45) * (1 - THREE.MathUtils.smoothstep(rockiness, 0.55, 0.85)) * (h > SEA + 1.5 ? 1 : 0);
+  col.lerp(SCREE, scree * 0.55 * (0.6 + grain * 0.4));
+  col.lerp(tmp, rockAmt);
+  rockAttr[i] = THREE.MathUtils.smoothstep(rockAmt, 0.35, 0.8);
+  // Snow caps with an uneven line; high up it also clings to steeper rock.
+  const snowLine = h + (patch - 0.5) * 7 + (grain - 0.5) * 2;
+  const snowSlope = THREE.MathUtils.lerp(0.78, 0.5, THREE.MathUtils.smoothstep(h, 28, 36));
+  const snow = THREE.MathUtils.smoothstep(snowLine, 25, 28.5) * THREE.MathUtils.smoothstep(slope, snowSlope - 0.12, snowSlope);
+  col.lerp(SNOW, snow);
+  if (snow > 0.5) rockAttr[i] *= 0.4;
+  col.multiplyScalar(0.9 + grain * 0.2);
+  colors[i * 3] = col.r;
+  colors[i * 3 + 1] = col.g;
+  colors[i * 3 + 2] = col.b;
+}
+
+// Redraw the terrain near dir (unit) within angle ra after ground edits.
+export function refreshTerrain(mesh, dir, ra) {
+  const geo = mesh.geometry;
+  const pos = geo.attributes.position;
+  if (!geo.userData.buckets) {
+    const b = new Map();
+    const v = new THREE.Vector3();
+    for (let i = 0; i < pos.count; i++) {
+      v.fromBufferAttribute(pos, i).normalize();
+      const k = `${Math.floor(v.x / 0.04)},${Math.floor(v.y / 0.04)},${Math.floor(v.z / 0.04)}`;
+      if (!b.has(k)) b.set(k, []);
+      b.get(k).push(i);
+    }
+    geo.userData.buckets = b;
+  }
+  const list = [];
+  const n = Math.ceil(ra / 0.04) + 1;
+  const bx = Math.floor(dir.x / 0.04), by = Math.floor(dir.y / 0.04), bz = Math.floor(dir.z / 0.04);
+  const cosR = Math.cos(ra);
+  const v = new THREE.Vector3();
+  for (let x = -n; x <= n; x++)
+    for (let y = -n; y <= n; y++)
+      for (let z = -n; z <= n; z++) {
+        const l = geo.userData.buckets.get(`${bx + x},${by + y},${bz + z}`);
+        if (!l) continue;
+        for (const i of l) {
+          v.fromBufferAttribute(pos, i).normalize();
+          if (v.dot(dir) < cosR) continue;
+          list.push(i);
+          v.multiplyScalar(RADIUS + terrainHeight(v));
+          pos.setXYZ(i, v.x, v.y, v.z);
+        }
+      }
+  pos.needsUpdate = true;
+  // Normals only around the changed vertices (vertex → triangle lists).
+  const index = geo.index.array;
+  if (!geo.userData.vt) {
+    const cnt = new Uint32Array(pos.count + 1);
+    for (let i = 0; i < index.length; i++) cnt[index[i] + 1]++;
+    for (let i = 0; i < pos.count; i++) cnt[i + 1] += cnt[i];
+    const fill = cnt.slice();
+    const list = new Uint32Array(index.length);
+    for (let i = 0; i < index.length; i++) list[fill[index[i]]++] = (i / 3) | 0;
+    geo.userData.vt = { start: cnt, list };
+  }
+  const { start, list: vt } = geo.userData.vt;
+  const nrm = geo.attributes.normal;
+  const a = new THREE.Vector3(), b = new THREE.Vector3(), c = new THREE.Vector3(), acc = new THREE.Vector3();
+  for (const i of list) {
+    acc.set(0, 0, 0);
+    for (let k = start[i]; k < start[i + 1]; k++) {
+      const t = vt[k] * 3;
+      a.fromBufferAttribute(pos, index[t]);
+      b.fromBufferAttribute(pos, index[t + 1]);
+      c.fromBufferAttribute(pos, index[t + 2]);
+      c.sub(b);
+      a.sub(b);
+      acc.add(c.cross(a));
+    }
+    acc.normalize();
+    nrm.setXYZ(i, acc.x, acc.y, acc.z);
+  }
+  nrm.needsUpdate = true;
+  const colors = geo.attributes.color.array;
+  const rock = geo.attributes.aRock.array;
+  for (const i of list) shadeTerrainVertex(i, pos, geo.attributes.normal, colors, rock);
+  geo.attributes.color.needsUpdate = true;
+  geo.attributes.aRock.needsUpdate = true;
+}
+
 export function buildTerrain() {
   let geo = new THREE.IcosahedronGeometry(1, 128);
   geo.deleteAttribute('normal');
@@ -85,59 +225,7 @@ export function buildTerrain() {
   const normal = geo.attributes.normal;
   const colors = new Float32Array(pos.count * 3);
   const rockAttr = new Float32Array(pos.count);
-  const n = new THREE.Vector3();
-  const col = new THREE.Color();
-  const tmp = new THREE.Color();
-  for (let i = 0; i < pos.count; i++) {
-    v.fromBufferAttribute(pos, i).normalize();
-    n.fromBufferAttribute(normal, i);
-    const h = heights[i];
-    const slope = n.dot(v); // 1 = flat
-    const patch = fbm(v.x * 9, v.y * 9, v.z * 9, 3, 51) * 0.5 + 0.5;
-    const grain = fbm(v.x * 60, v.y * 60, v.z * 60, 2, 61) * 0.5 + 0.5;
-
-    if (h < SEA - 0.3) {
-      col.copy(WET_SAND).lerp(ROCK_DARK, THREE.MathUtils.clamp(-h / 10, 0, 1));
-    } else if (h < SEA + 1.1) {
-      // Dry sand with soft light/dark drifts; darker and wetter at the water line.
-      const drift = fbm(v.x * 34, v.y * 34, v.z * 34, 2, 57) * 0.5 + 0.5;
-      col.copy(SAND).lerp(SAND_DARK, THREE.MathUtils.smoothstep(drift, 0.4, 0.75) * 0.7);
-      col.lerp(SAND_LIGHT, THREE.MathUtils.smoothstep(grain, 0.55, 0.85) * 0.55);
-      col.lerp(WET_SAND, (1 - THREE.MathUtils.smoothstep(h, SEA - 0.3, SEA + 0.45)) * 0.75);
-    } else {
-      col.copy(GRASS_A).lerp(GRASS_B, patch);
-      col.lerp(MEADOW, THREE.MathUtils.smoothstep(patch, 0.68, 0.9) * 0.7);
-      const forest = fbm(v.x * 4.5 + 2, v.y * 4.5, v.z * 4.5, 3, 71);
-      col.lerp(FOREST_FLOOR, THREE.MathUtils.smoothstep(forest, -0.02, 0.12) * 0.55);
-      const sandBlend = 1 - THREE.MathUtils.smoothstep(h, SEA + 1.0, SEA + 2.4);
-      col.lerp(SAND, sandBlend);
-    }
-    const rockiness = 1 - THREE.MathUtils.smoothstep(slope + (patch - 0.5) * 0.06, 0.72, 0.93);
-    const high = THREE.MathUtils.smoothstep(h, 14, 22);
-    const rockAmt = Math.max(rockiness, high * 0.85);
-    // Rock: layered bands that wobble with the land, warm and cool tones,
-    // lighter along ridge lines.
-    const band = Math.sin(h * 1.25 + patch * 5.0 + grain * 1.5) * 0.5 + 0.5;
-    const ridge = 1 - Math.abs(fbm(v.x * 3.1 + 9.2, v.y * 3.1, v.z * 3.1 - 4.4, 2, 23));
-    tmp.copy(ROCK).lerp(ROCK_WARM, THREE.MathUtils.smoothstep(patch, 0.45, 0.8) * 0.6);
-    tmp.lerp(ROCK_DARK, THREE.MathUtils.smoothstep(band, 0.5, 0.85) * 0.75 + grain * 0.15);
-    tmp.lerp(ROCK_LIGHT, THREE.MathUtils.smoothstep(ridge, 0.82, 0.97) * 0.6);
-    // Loose stone at the foot of steep ground.
-    const scree = THREE.MathUtils.smoothstep(rockiness, 0.15, 0.45) * (1 - THREE.MathUtils.smoothstep(rockiness, 0.55, 0.85)) * (h > SEA + 1.5 ? 1 : 0);
-    col.lerp(SCREE, scree * 0.55 * (0.6 + grain * 0.4));
-    col.lerp(tmp, rockAmt);
-    rockAttr[i] = THREE.MathUtils.smoothstep(rockAmt, 0.35, 0.8);
-    // Snow caps with an uneven line; high up it also clings to steeper rock.
-    const snowLine = h + (patch - 0.5) * 7 + (grain - 0.5) * 2;
-    const snowSlope = THREE.MathUtils.lerp(0.78, 0.5, THREE.MathUtils.smoothstep(h, 28, 36));
-    const snow = THREE.MathUtils.smoothstep(snowLine, 25, 28.5) * THREE.MathUtils.smoothstep(slope, snowSlope - 0.12, snowSlope);
-    col.lerp(SNOW, snow);
-    if (snow > 0.5) rockAttr[i] *= 0.4;
-    col.multiplyScalar(0.9 + grain * 0.2);
-    colors[i * 3] = col.r;
-    colors[i * 3 + 1] = col.g;
-    colors[i * 3 + 2] = col.b;
-  }
+  for (let i = 0; i < pos.count; i++) shadeTerrainVertex(i, pos, normal, colors, rockAttr);
   geo.setAttribute('color', new THREE.BufferAttribute(colors, 3));
   geo.setAttribute('aRock', new THREE.BufferAttribute(rockAttr, 1));
 

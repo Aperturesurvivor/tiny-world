@@ -206,6 +206,12 @@ export class Player {
       if (_diff.lengthSq() > 64) continue;
       _diff.addScaledVector(newUp, -_diff.dot(newUp));
       const dx = _diff.length();
+      if (c.kind === 'slab') {
+        // Flat step top (building stairs): stand on it if not far below.
+        const du = _diff.dot(c.u), dn = _diff.dot(c.n);
+        if (Math.abs(du) < c.hu + 0.15 && Math.abs(dn) < c.hn + 0.15 && fr >= c.top - STEP && c.top > ground) ground = c.top;
+        continue;
+      }
       if (c.kind === 'rock') {
         const feetH = fr - c.base;
         if (feetH >= c.top) continue; // above it: nothing to hit

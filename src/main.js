@@ -22,6 +22,9 @@ import { buildAtmosphere } from './atmosphere.js';
 import { buildGrid } from './grid.js';
 import { Buildings } from './buildings.js';
 import { Editor } from './editor.js';
+import { TerrainEdit } from './terrainedit.js';
+import { setTerrainOffset, refreshTerrain } from './planet.js';
+import { refreshWater } from './water.js';
 import { ShaderPass } from 'three/addons/postprocessing/ShaderPass.js';
 import { EffectComposer } from 'three/addons/postprocessing/EffectComposer.js';
 import { RenderPass } from 'three/addons/postprocessing/RenderPass.js';
@@ -114,6 +117,12 @@ const grade = new ShaderPass({
 composer.addPass(grade);
 
 // --- World -----------------------------------------------------------------
+// The build grid comes first: ground edits live on its corners and must be
+// in place before anything reads the terrain height.
+const grid = buildGrid();
+const groundEdit = new TerrainEdit(grid);
+groundEdit.load();
+setTerrainOffset(groundEdit.offset);
 const spawnDir = findSpawn();
 const east = new THREE.Vector3();
 const north = new THREE.Vector3();
@@ -135,14 +144,20 @@ colliders.push({ kind: 'tree', p: fireDir.clone().multiplyScalar(surfaceRadius(f
 
 // Build grid and buildings. Plants and their colliders inside or right next
 // to a building are hidden.
-const grid = buildGrid();
 const buildings = new Buildings(grid);
 homeRoot.add(buildings.group);
 const baseColliders = colliders.slice();
 const scatterOrig = [];
 scatter.traverse((o) => {
-  if (o.isInstancedMesh) scatterOrig.push({ mesh: o, m: o.instanceMatrix.array.slice() });
+  if (!o.isInstancedMesh) return;
+  // Nearest grid corner of each plant (they only ever move up and down).
+  const m = o.instanceMatrix.array.slice();
+  const corner = new Int32Array(o.count);
+  const d = new THREE.Vector3();
+  for (let i = 0; i < o.count; i++) corner[i] = grid.find(d.set(m[i * 16 + 12], m[i * 16 + 13], m[i * 16 + 14]).normalize());
+  scatterOrig.push({ mesh: o, m, corner });
 });
+const colliderCorner = new Map(colliders.map((c) => [c, grid.find(c.p.clone().normalize())]));
 const _cd = new THREE.Vector3();
 function applyClearing() {
   const blocked = new Set();
@@ -150,19 +165,18 @@ function applyClearing() {
     blocked.add(v);
     for (const w of grid.neighbors[v]) blocked.add(w);
   }
-  for (const { mesh, m } of scatterOrig) {
+  for (const { mesh, m, corner } of scatterOrig) {
     const arr = mesh.instanceMatrix.array;
     for (let i = 0; i < mesh.count; i++) {
       const o = i * 16;
-      _cd.set(m[o + 12], m[o + 13], m[o + 14]).normalize();
-      const hide = blocked.size > 0 && blocked.has(grid.find(_cd));
+      const hide = blocked.size > 0 && blocked.has(corner[i]);
       for (let j = 0; j < 16; j++) arr[o + j] = hide ? 0 : m[o + j];
     }
     mesh.instanceMatrix.needsUpdate = true;
   }
   colliders.length = 0;
   for (const c of baseColliders) {
-    if (blocked.size && blocked.has(grid.find(_cd.copy(c.p).normalize()))) continue;
+    if (blocked.size && blocked.has(colliderCorner.get(c))) continue;
     colliders.push(c);
   }
   colliders.push(...buildings.colliders);
@@ -234,8 +248,57 @@ function updateLayers() {
   layersFor = player.body;
   for (const b of bodies) setLayer(b.root, b === player.body ? LOCAL : FAR);
 }
-const editor = new Editor({ camera, canvas, grid, buildings, onChange: applyClearing });
-homeRoot.add(editor.outline);
+// One ground brush tick: change heights, then move everything that sits on
+// the ground there (plants, colliders, buildings) and redraw.
+const _gd = new THREE.Vector3();
+function onGround(dir, mode, radius, target) {
+  const R = surfaceRadius(dir);
+  const ra = radius / R + 0.04; // plus the blend reach
+  const cosR = Math.cos(ra);
+  const moved = [];
+  for (const { mesh, m } of scatterOrig) {
+    for (let i = 0; i < mesh.count; i++) {
+      const o = i * 16;
+      _gd.set(m[o + 12], m[o + 13], m[o + 14]).normalize();
+      if (_gd.dot(dir) < cosR) continue;
+      moved.push({ m, o, dir: _gd.clone(), before: surfaceRadius(_gd) });
+    }
+  }
+  const cols = baseColliders
+    .filter((c) => _gd.copy(c.p).normalize().dot(dir) >= cosR)
+    .map((c) => ({ c, dir: c.p.clone().normalize(), before: surfaceRadius(_gd.copy(c.p).normalize()) }));
+  const fireBefore = surfaceRadius(fireDir);
+
+  groundEdit.brush(dir, radius, R, mode, mode === 'raise' || mode === 'lower' ? 0.35 : 1, (d) => Math.max(surfaceRadius(d), 0), target);
+
+  for (const it of moved) {
+    const dr = surfaceRadius(it.dir) - it.before;
+    it.m[it.o + 12] += it.dir.x * dr;
+    it.m[it.o + 13] += it.dir.y * dr;
+    it.m[it.o + 14] += it.dir.z * dr;
+  }
+  for (const { c, dir: d, before } of cols) {
+    const dr = surfaceRadius(d) - before;
+    c.p.addScaledVector(d, dr);
+    if (c.base !== undefined) c.base += dr;
+  }
+  const fdr = surfaceRadius(fireDir) - fireBefore;
+  if (fdr) fire.group.position.addScaledVector(fireDir, fdr);
+  refreshTerrain(terrain, dir, ra);
+  refreshWater(water.mesh, dir, ra);
+  // Buildings take their floor from the ground under them.
+  let near = false;
+  for (const v of buildings.occupiedCorners()) if (grid.point(v, _gd).dot(dir) > Math.cos(ra + 0.05)) near = true;
+  if (near) buildings.rebuild();
+  applyClearing();
+}
+function onGroundEnd() {
+  groundEdit.save();
+  grassField.rebuildNow(player.pos);
+}
+
+const editor = new Editor({ camera, canvas, grid, buildings, onChange: applyClearing, onGround, onGroundEnd });
+homeRoot.add(editor.outline, editor.ring);
 applyClearing();
 player.spawn(spawnDir, fire.group.position);
 grassField.rebuildNow(player.pos);

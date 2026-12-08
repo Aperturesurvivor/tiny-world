@@ -124,3 +124,42 @@ body.editing #palette {
   outline: 2px solid #fff;
   outline-offset: 2px;
 }
+
+#tools {
+  position: fixed;
+  left: 50%;
+  bottom: 78px;
+  transform: translateX(-50%);
+  display: flex;
+  gap: 18px;
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 0.3s ease;
+}
+
+body.editing #tools {
+  opacity: 1;
+  pointer-events: auto;
+}
+
+#tools button {
+  background: none;
+  border: 0;
+  padding: 2px 0;
+  color: #f3efe6;
+  font: 13px/1.2 ui-sans-serif, system-ui, sans-serif;
+  letter-spacing: 0.02em;
+  opacity: 0.6;
+  cursor: pointer;
+  text-shadow: 0 1px 6px rgba(0, 0, 0, 0.7);
+  border-bottom: 1px solid transparent;
+}
+
+#tools button.on {
+  opacity: 1;
+  border-bottom-color: #f3efe6;
+}
+
+body.ground-tool #palette {
+  opacity: 0.25;
+}

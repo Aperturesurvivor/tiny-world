@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import { surfaceRadius } from './planet.js';
 import { SEA_R } from './water.js';
+const RADIUS_FALLBACK = 140;
 
 // Blocks sit on grid corners, stacked in levels. Every shape comes from the
 // neighbours (marching squares on the uneven grid):
@@ -15,6 +16,8 @@ export const LEVEL_H = 2.7;
 const ROOF_H = 1.25;
 const OVERHANG = 0.38;
 const MAX_LEVEL = 30;
+const ARCH = LEVEL_H * 0.8; // how far an arch drops below its block
+const AN = 5; // arch subdivisions
 
 export const WALL_COLORS = ['#efe3cb', '#d98b62', '#e3b65e', '#a3bb8e', '#86abc4', '#d9a1a0', '#ac9dc6', '#d7d6cf'].map(
   (c) => new THREE.Color(c),
@@ -130,6 +133,7 @@ export class Buildings {
 
     // Clusters of connected blocks → floor height and stone base depth.
     this.datum = new Map();
+    this.upOf = new Map();
     const base = new Map();
     const seen = new Set();
     const clusterOf = new Map();
@@ -167,7 +171,13 @@ export class Buildings {
         }
         hi = Math.max(hi, ground(P(v)));
       }
+      // One up direction per cluster: walls stay parallel, so tall towers do
+      // not fan out with the planet's curve.
+      const upv = new THREE.Vector3();
+      for (const k of members) upv.add(P(Math.floor(k / 64)));
+      upv.normalize();
       for (const k of members) {
+        this.upOf.set(k, upv);
         this.datum.set(k, hi + 0.12);
         base.set(k, lo - 0.6);
         clusterOf.set(k, clusterId);
@@ -203,7 +213,48 @@ export class Buildings {
       return c.normalize();
     };
     const mid = (a, b) => P(a).add(P(b)).normalize();
-    const at = (dir, r) => dir.clone().multiplyScalar(r);
+    // Point above a footprint direction: on the floor sphere, then straight
+    // up along the cluster's up direction.
+    const cur = { D: RADIUS_FALLBACK, up: new THREE.Vector3(0, 1, 0) };
+    const setCur = (k) => {
+      cur.D = this.datum.get(k);
+      cur.up = this.upOf.get(k);
+    };
+    const at = (dir, r) => dir.clone().multiplyScalar(cur.D).addScaledVector(cur.up, r - cur.D);
+    // Move a point along up to the height r (in floor-sphere terms).
+    // p = dir*D + up*(r' - D): keep the part across up, rebuild the part
+    // along up for height r.
+    const liftTo = (p, r) => {
+      const base = p.clone().addScaledVector(cur.up, -p.dot(cur.up));
+      const along = Math.sqrt(Math.max(0, cur.D * cur.D - base.lengthSq()));
+      return base.addScaledVector(cur.up, along + r - cur.D);
+    };
+    const groundAt = (p) => Math.max(surfaceRadius(tmp2.copy(p).normalize()), SEA_R - 0.6);
+    const tmp2 = new THREE.Vector3();
+    const supported = (x, L) => L > 0 && this.has(x, L - 1) && this.has(x, L);
+    // Underside of a block with nothing below: a vault that drops toward
+    // neighbours standing on something (round arch between towers).
+    const vault = (v, L, q, i) => {
+      const corners = [0, 1, 2, 3].map((j) => g.quads[q * 4 + j]);
+      const wn = corners[(i + 1) % 4];
+      const wp = corners[(i + 3) % 4];
+      const fA = supported(wn, L) ? 1 : 0;
+      const fB = supported(wp, L) ? 1 : 0;
+      const fC = corners.some((x) => x !== v && supported(x, L)) ? 1 : 0;
+      const pv = P(v), mA = mid(v, wn), c = center(q), mB = mid(wp, v);
+      const r0 = this.datum.get(key(v, L)) + L * LEVEL_H;
+      return (s, t) => {
+        const a = (1 - s) * (1 - t), b = s * (1 - t), cc = s * t, d = (1 - s) * t;
+        const dir = new THREE.Vector3()
+          .addScaledVector(pv, a)
+          .addScaledVector(mA, b)
+          .addScaledVector(c, cc)
+          .addScaledVector(mB, d)
+          .normalize();
+        const f = Math.min(1, fA * b + fC * cc + fB * d);
+        return at(dir, r0 - ARCH * (1 - Math.sqrt(Math.max(0, 1 - f * f))));
+      };
+    };
 
     // Door: one per cluster, on a ground-level wall.
     const doorFor = new Map(); // cluster → best wall id
@@ -219,14 +270,21 @@ export class Buildings {
         const wn = g.quads[q * 4 + ((i + 1) % 4)];
         const wp = g.quads[q * 4 + ((i + 3) % 4)];
         const c = center(q);
-        if (!this.has(wn, L)) walls.push({ k, v, L, color, a: mid(v, wn), b: c, to: wn, id: wallId(v, q, 0) });
-        if (!this.has(wp, L)) walls.push({ k, v, L, color, a: c, b: mid(wp, v), to: wp, id: wallId(v, q, 1) });
+        if (!this.has(wn, L)) walls.push({ k, v, L, q, i, side: 0, color, a: mid(v, wn), b: c, to: wn, id: wallId(v, q, 0) });
+        if (!this.has(wp, L)) walls.push({ k, v, L, q, i, side: 1, color, a: c, b: mid(wp, v), to: wp, id: wallId(v, q, 1) });
       }
     }
     for (const w of walls) {
       if (w.L !== 0) continue;
       const cl = clusterOf.get(w.k);
-      const s = hash(w.id, 7);
+      // Prefer a door close to the ground in front of it.
+      const D = this.datum.get(w.k);
+      const cdir = w.a.clone().add(w.b).normalize();
+      tmp2.subVectors(P(w.to), P(w.v));
+      tmp2.addScaledVector(cdir, -tmp2.dot(cdir)).normalize();
+      const front = cdir.clone().addScaledVector(tmp2, 1.6 / D).normalize();
+      const drop = D - Math.max(surfaceRadius(front), SEA_R - 0.6);
+      const s = hash(w.id, 7) + Math.max(0, drop) * 0.35 + (w.a.distanceTo(w.b) * D < 1.2 ? 9 : 0);
       if (!doorScore.has(cl) || s < doorScore.get(cl)) {
         doorScore.set(cl, s);
         doorFor.set(cl, w.id);
@@ -261,7 +319,48 @@ export class Buildings {
       quad(o, b2, b, lift(b), lift(b2), col);
     };
 
+    // Door stairs: a landing, then steps out from the wall down to the
+    // ground (or into the water). Each step is walkable.
+    this.colliders.length = 0;
+    const box = (x0, x1, d0, d1, cdir, top, col) => {
+      const pt = (x, d, r) => at(cdir, r).addScaledVector(u, x).addScaledVector(nrm, d);
+      let bot = Infinity;
+      for (const [x, d] of [[x0, d0], [x1, d0], [x0, d1], [x1, d1]]) bot = Math.min(bot, groundAt(pt(x, d, top)));
+      bot -= 0.4;
+      const a = (r) => pt(x0, d0, r), a2 = (r) => pt(x0, d1, r), b2 = (r) => pt(x1, d1, r), b = (r) => pt(x1, d0, r);
+      const topCol = col.clone().multiplyScalar(1.08);
+      quad(out.detail, a(top), a2(top), b2(top), b(top), topCol);
+      quad(out.detail, a2(bot), b2(bot), b2(top), a2(top), col);
+      quad(out.detail, a(bot), a2(bot), a2(top), a(top), col);
+      quad(out.detail, b2(bot), b(bot), b(top), b2(top), col);
+      this.colliders.push({
+        kind: 'slab',
+        p: pt((x0 + x1) / 2, (d0 + d1) / 2, top),
+        u: u.clone(),
+        n: nrm.clone(),
+        hu: (x1 - x0) / 2,
+        hn: (d1 - d0) / 2,
+        top: pt((x0 + x1) / 2, (d0 + d1) / 2, top).length(),
+      });
+      return bot + 0.4;
+    };
+    const stairs = (cdir, r0) => {
+      const hw = 0.7;
+      const LAND = 1.0, RISE = 0.2, RUN = 0.34;
+      const g0 = box(-hw, hw, 0, LAND, cdir, r0, STONE);
+      if (r0 - g0 < 0.12) return;
+      for (let k = 1; k <= 30; k++) {
+        const top = r0 - k * RISE;
+        const d0 = LAND + (k - 1) * RUN;
+        const gr = groundAt(at(cdir, top).addScaledVector(nrm, d0 + RUN / 2));
+        if (top < gr - 0.05) break;
+        box(-hw, hw, d0, d0 + RUN, cdir, top, STONE);
+        if (top - gr < RISE) break;
+      }
+    };
+
     for (const w of walls) {
+      setCur(w.k);
       const D = this.datum.get(w.k);
       const r0 = D + w.L * LEVEL_H;
       const r1 = r0 + LEVEL_H;
@@ -269,7 +368,7 @@ export class Buildings {
       const roofCol = ROOF_COLORS[w.color % ROOF_COLORS.length];
       // Outward normal points from the block toward the empty neighbour.
       const cdir = w.a.clone().add(w.b).normalize();
-      up.copy(cdir);
+      up.copy(cur.up);
       u.subVectors(w.b, w.a);
       u.addScaledVector(up, -u.dot(up)).normalize();
       nrm.crossVectors(u, up);
@@ -280,7 +379,23 @@ export class Buildings {
         u.negate();
         [A, B] = [B, A];
       }
-      const len = A.distanceTo(B) * r0;
+      const len = A.distanceTo(B) * D;
+      const swapped = A !== w.a;
+      // Below a block with nothing under it, the wall follows the arch.
+      if (w.L > 0 && !this.has(w.v, w.L - 1)) {
+        const f = vault(w.v, w.L, w.q, w.i);
+        const edge = [];
+        for (let k = 0; k <= AN; k++) {
+          const x = k / AN;
+          edge.push(w.side === 0 ? f(1, x) : f(1 - x, 1));
+        }
+        if (swapped) edge.reverse();
+        const dark = col.clone().multiplyScalar(0.9);
+        for (let k = 0; k < AN; k++) {
+          const e0 = edge[k], e1 = edge[k + 1];
+          quad(out.wall, e0, e1, liftTo(e1, r0), liftTo(e0, r0), dark, { v: w.v, L: w.L, add: [w.to, w.L] });
+        }
+      }
       // Slightly darker at the foot of the ground floor.
       const footCol = w.L === 0 ? col.clone().multiplyScalar(0.82) : col;
       quad(out.wall, at(A, r0), at(B, r0), at(B, r1), at(A, r1), [footCol, footCol, col, col], {
@@ -295,7 +410,7 @@ export class Buildings {
       if (isDoor && len > 1.1) {
         panel(out.detail, cdir, r0, 1.06, 2.12, 0.02, TRIM);
         panel(out.detail, cdir, r0, 0.86, 1.98, 0.04, DOOR);
-        ledge(out.detail, cdir, r0 - 0.02, 1.2, 0.45, 0.14, STONE);
+        stairs(cdir, r0);
         // Small lamp over the door.
         panel(out.lit, cdir, r0 + 2.3, 0.18, 0.22, 0.09, null);
       } else if (len > 1.0 && hash(w.id, w.L, 3) < 0.78) {
@@ -313,7 +428,7 @@ export class Buildings {
           tmp.copy(u);
           const side = ww / 2 + 0.2;
           for (const sgn of [-1, 1]) {
-            const cd = at(cdir, 1).addScaledVector(tmp, (sgn * side) / r0).normalize();
+            const cd = cdir.clone().addScaledVector(tmp, (sgn * side) / D).normalize();
             panel(out.detail, cd, wy, 0.3, 1.0, 0.035, sh);
           }
         }
@@ -332,6 +447,7 @@ export class Buildings {
     // Roofs, and undersides of blocks with nothing below.
     for (const [k, color] of this.blocks) {
       const v = Math.floor(k / 64), L = k % 64;
+      setCur(k);
       const D = this.datum.get(k);
       const r0 = D + L * LEVEL_H;
       const r1 = r0 + LEVEL_H;
@@ -348,8 +464,17 @@ export class Buildings {
         const mB = mid(wp, v);
         const c = center(q);
         if (floating) {
-          const dark = WALL_COLORS[color % WALL_COLORS.length].clone().multiplyScalar(0.7);
-          quad(out.wall, at(pv, r0), at(mB, r0), at(c, r0), at(mA, r0), dark, { v, L, add: [v, L - 1] });
+          const dark = WALL_COLORS[color % WALL_COLORS.length].clone().multiplyScalar(0.72);
+          const f = vault(v, L, q, i);
+          const grid = [];
+          for (let a = 0; a <= AN; a++) {
+            grid.push([]);
+            for (let b = 0; b <= AN; b++) grid[a].push(f(a / AN, b / AN));
+          }
+          // Facing down: reverse of the quarter's order.
+          for (let a = 0; a < AN; a++)
+            for (let b = 0; b < AN; b++)
+              quad(out.wall, grid[a][b], grid[a][b + 1], grid[a + 1][b + 1], grid[a + 1][b], dark, { v, L, add: [v, L - 1] });
         }
         if (!hasRoof) continue;
         const full = corners.map((x) => this.has(x, L));
@@ -360,7 +485,7 @@ export class Buildings {
         const eave = (p, away) => {
           const r = r1 - 0.12;
           const pt = at(p, r);
-          tmp.copy(away).addScaledVector(p, -away.dot(p));
+          tmp.copy(away).addScaledVector(cur.up, -away.dot(cur.up));
           if (tmp.lengthSq() > 1e-12) pt.addScaledVector(tmp.normalize(), OVERHANG);
           return pt;
         };
@@ -388,10 +513,10 @@ export class Buildings {
         const p = pv.clone();
         const s = 0.22;
         tmp.set(0, 1, 0);
-        if (Math.abs(tmp.dot(p)) > 0.9) tmp.set(1, 0, 0);
-        const e1 = tmp.cross(p).normalize().clone();
-        const e2 = new THREE.Vector3().crossVectors(p, e1);
-        const off = 0.55 / r1;
+        if (Math.abs(tmp.dot(cur.up)) > 0.9) tmp.set(1, 0, 0);
+        const e1 = tmp.cross(cur.up).normalize().clone();
+        const e2 = new THREE.Vector3().crossVectors(cur.up, e1);
+        const off = 0.55 / D;
         const cp = p.clone().addScaledVector(e1, off).normalize();
         const bot = r1 + ROOF_H * 0.3;
         const top = r1 + ROOF_H + 0.75;
@@ -401,7 +526,7 @@ export class Buildings {
           [s, -s],
           [s, s],
           [-s, s],
-        ].map(([x, y]) => at(cp, 1).addScaledVector(e1, x / r1).addScaledVector(e2, y / r1).normalize());
+        ].map(([x, y]) => cp.clone().addScaledVector(e1, x / D).addScaledVector(e2, y / D).normalize());
         for (let j = 0; j < 4; j++) {
           const a = pts[j], b = pts[(j + 1) % 4];
           quad(out.detail, at(a, bot), at(b, bot), at(b, top), at(a, top), cc);
@@ -425,7 +550,6 @@ export class Buildings {
     this.pick.roof = out.roof.pick;
 
     // Colliders: one round post per corner with a ground-floor block.
-    this.colliders.length = 0;
     for (const k of this.blocks.keys()) {
       const v = Math.floor(k / 64), L = k % 64;
       if (L !== 0) continue;

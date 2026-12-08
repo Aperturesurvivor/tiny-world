@@ -195,3 +195,18 @@ export function buildWater() {
   mesh.renderOrder = 2;
   return { mesh, uniforms: mat.uniforms };
 }
+
+// Update the water's depth (shore foam, colour) near dir after ground edits.
+export function refreshWater(mesh, dir, ra) {
+  const geo = mesh.geometry;
+  const pos = geo.attributes.position;
+  const depth = geo.attributes.aDepth;
+  const cosR = Math.cos(ra);
+  const d = new THREE.Vector3();
+  for (let i = 0; i < pos.count; i++) {
+    d.fromBufferAttribute(pos, i).normalize();
+    if (d.dot(dir) < cosR) continue;
+    depth.array[i] = SEA - terrainHeight(d);
+  }
+  depth.needsUpdate = true;
+}
