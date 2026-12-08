@@ -88,6 +88,8 @@ export function buildClouds(seed = 31) {
         col += uSunColor * rim * (0.25 + back * 1.6);
         // Sunset tint, strongest on the lit side.
         col += uDusk * (0.35 + 0.65 * wrap);
+        // Never bright enough to bloom (seen from space there is no fog to soften them).
+        col = min(col, vec3(1.15));
         gl_FragColor = vec4(col, 1.0);
         #include <tonemapping_fragment>
         #include <colorspace_fragment>

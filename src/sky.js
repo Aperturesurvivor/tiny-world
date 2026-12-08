@@ -29,6 +29,7 @@ export function buildSky() {
     uSun: { value: new THREE.Vector3(0, 1, 0) },
     uDip: { value: 0 },
     uNight: { value: 0 },
+    uAtm: { value: 1 },
     uCelInv: { value: new THREE.Matrix3() },
     uDuskHigh: { value: PALETTE.duskHigh },
     uZenithDay: { value: PALETTE.zenithDay },
@@ -53,7 +54,7 @@ export function buildSky() {
       }
     `,
     fragmentShader: /* glsl */ `
-      uniform float uDip, uNight;
+      uniform float uDip, uNight, uAtm;
       uniform mat3 uCelInv;
       uniform vec3 uDuskHigh;
       uniform vec3 uUp, uSun, uZenithDay, uHorizonDay, uZenithNight, uHorizonNight, uDusk;
@@ -90,20 +91,24 @@ export function buildSky() {
         float hzWide = pow(1.0 - clamp(h, 0.0, 1.0), 2.5);
         col += uDusk * dusk * (hz * 0.42 + hzWide * 0.9 * pow(toward, 2.0) + pow(toward, 10.0) * 0.3);
         col += vec3(0.9, 0.3, 0.35) * dusk * hzWide * 0.05;
-        // Sun disk and halo; orange near the horizon.
-        vec3 sunCol = mix(vec3(1.0, 0.36, 0.08), vec3(1.0, 0.92, 0.78), smoothstep(-0.02, 0.45, s));
-        col += sunCol * smoothstep(0.99935, 0.9996, toward) * 14.0;
+        // Sun disk and halo; orange near the horizon (white in space).
+        vec3 sunCol = mix(vec3(1.0, 0.36, 0.08), vec3(1.0, 0.92, 0.78), max(smoothstep(-0.02, 0.45, s), 1.0 - uAtm));
         col += sunCol * pow(toward, 64.0) * 0.45;
         col += sunCol * pow(toward, 8.0) * 0.14 * day;
-        // Night: faint galaxy band that turns with the stars.
+        // Galaxy band that turns with the stars.
         vec3 cd = uCelInv * d;
         float bandD = dot(cd, normalize(vec3(0.35, 0.82, -0.45)));
         float band = exp(-bandD * bandD / 0.02);
         float clump = vnoise(cd * 7.0) * 0.6 + vnoise(cd * 19.0) * 0.4;
         float dust = smoothstep(0.35, 0.75, vnoise(cd * 11.0 + 3.0));
-        col += vec3(0.045, 0.05, 0.08) * band * clump * (1.0 - dust * 0.7) * uNight * smoothstep(-0.1, 0.15, h);
+        vec3 galaxy = vec3(0.045, 0.05, 0.08) * band * clump * (1.0 - dust * 0.7);
+        col += galaxy * uNight * smoothstep(-0.1, 0.15, h);
         // Below the horizon fades to a deeper tone (mostly hidden by terrain).
         col *= mix(0.55, 1.0, smoothstep(-0.25, 0.02, h));
+        // Out of the air: black space, the galaxy and a sharp sun.
+        vec3 space = vec3(0.002, 0.003, 0.008) + galaxy * 1.3 + sunCol * pow(toward, 400.0) * 0.6;
+        col = mix(space, col, uAtm);
+        col += sunCol * smoothstep(0.99935, 0.9996, toward) * 14.0;
         gl_FragColor = vec4(col, 1.0);
         #include <tonemapping_fragment>
         #include <colorspace_fragment>
@@ -116,7 +121,7 @@ export function buildSky() {
   return { mesh, uniforms };
 }
 
-// Stars, a ringed giant and a small moon, all on one rotating celestial sphere.
+// Stars and a far ringed giant on one rotating celestial sphere. (The moon is a real body: moon.js.)
 export function buildCelestial() {
   const group = new THREE.Group();
   const rand = mulberry32(42);
@@ -182,22 +187,7 @@ export function buildCelestial() {
   giant.position.set(1500, 900, -2600);
   group.add(giant);
 
-  // Small grey moon
-  const moon = new THREE.Mesh(
-    new THREE.IcosahedronGeometry(60, 4),
-    new THREE.MeshStandardMaterial({
-      color: '#b9b4ac',
-      emissive: '#3a3a44',
-      roughness: 1,
-      flatShading: true,
-      fog: false,
-      transparent: true,
-    }),
-  );
-  moon.position.set(-2200, -600, 1400);
-  group.add(moon);
-
-  return { group, stars, starMat, giant, moon, hazed: [giantMat, ringMat, moon.material] };
+  return { group, stars, starMat, giant, hazed: [giantMat, ringMat] };
 }
 
 function bandTexture() {

@@ -1,8 +1,10 @@
 import * as THREE from 'three';
-import { surfaceRadius, surfaceNormal, tangentBasis } from './planet.js';
-import { waterRadius } from './water.js';
+import { tangentBasis } from './planet.js';
 
-const GRAVITY = 7.5;
+// The player lives in the local frame of the body whose gravity is strongest
+// (see bodies.js). pos / vel / forward / up are in that frame; the camera is
+// placed in the world through the body's transform.
+
 const WALK = 4.2;
 const RUN = 8.2;
 const SWIM = 2.8;
@@ -16,14 +18,26 @@ const MAX_SLOPE = 0.5; // cos(60 deg): steeper ground cannot be walked up
 const SLOW_FROM = 0.91; // cos(~25 deg): uphill slowdown starts here
 const SWIM_DEPTH = 1.3; // feet this far under the surface -> swimming
 const FLOAT_DEPTH = 1.38; // where the feet float when idle (eye just above water)
+// Jetpack: hold Space in the air to light it. Then WASD thrusts where you look,
+// Space thrusts up, C / Ctrl thrusts down, Shift boosts, X brakes.
+const JET_DELAY = 0.28; // seconds in the air before holding Space lights it
+const JET_UP = 11;
+const JET_DOWN = 8;
+const JET_MOVE = 6;
+const JET_BOOST = 2.4;
+const JET_MAX = 36; // thrust cannot push you faster than this (m/s, against the body)
+const JET_BRAKE = 9; // X: slow down against the nearest body
 
-const _up = new THREE.Vector3();
+const _radial = new THREE.Vector3();
 const _right = new THREE.Vector3();
 const _wish = new THREE.Vector3();
 const _vt = new THREE.Vector3();
 const _diff = new THREE.Vector3();
 const _down = new THREE.Vector3();
 const _back = new THREE.Vector3();
+const _look = new THREE.Vector3();
+const _thrust = new THREE.Vector3();
+const _cam = new THREE.Vector3();
 const _m = new THREE.Matrix4();
 const _q = new THREE.Quaternion();
 const _qp = new THREE.Quaternion();
@@ -32,9 +46,9 @@ const _x = new THREE.Vector3(1, 0, 0);
 const _z = new THREE.Vector3(0, 0, 1);
 
 export class Player {
-  constructor(camera, colliders) {
+  constructor(camera, body) {
     this.camera = camera;
-    this.colliders = colliders;
+    this.body = body;
     this.pos = new THREE.Vector3();
     this.vel = new THREE.Vector3();
     this.forward = new THREE.Vector3();
@@ -42,6 +56,9 @@ export class Player {
     this.grounded = false;
     this.swimming = false;
     this.sliding = false;
+    this.jet = false;
+    this.thrusting = false;
+    this.airTime = 0;
     this.groundNormal = new THREE.Vector3(0, 1, 0);
     this.keys = new Set();
     this.jumpQueued = false;
@@ -50,12 +67,14 @@ export class Player {
     this.landDip = 0;
     this.roll = 0;
     this.fov = camera.fov;
-    this.up = new THREE.Vector3(0, 1, 0);
+    this.up = new THREE.Vector3(0, 1, 0); // smoothed "up" for the view and controls
     this.waterTime = 0;
+    this.worldPos = new THREE.Vector3();
+    this.worldUp = new THREE.Vector3(0, 1, 0);
   }
 
   spawn(dir, faceToward) {
-    this.pos.copy(dir).multiplyScalar(surfaceRadius(dir));
+    this.pos.copy(dir).multiplyScalar(this.body.surfaceRadius(dir));
     this.vel.set(0, 0, 0);
     this.up.copy(dir);
     if (faceToward) {
@@ -66,6 +85,8 @@ export class Player {
     }
     this.pitch = -0.05;
     this.grounded = true;
+    this.jet = false;
+    this.updateCamera(0, dir, false, false);
   }
 
   look(dx, dy) {
@@ -73,9 +94,29 @@ export class Player {
     this.pitch = THREE.MathUtils.clamp(this.pitch - dy * SENS, -1.45, 1.45);
   }
 
+  // Move into another body's frame without a jump in position or speed.
+  switchBody(nb) {
+    const ob = this.body;
+    if (nb === ob) return;
+    const wp = ob.toWorldPoint(this.pos.clone());
+    const wv = ob.toWorldDir(this.vel.clone()).add(ob.velocity);
+    const wf = ob.toWorldDir(this.forward.clone());
+    const wu = ob.toWorldDir(this.up.clone());
+    this.body = nb;
+    this.pos.copy(nb.toLocalPoint(wp));
+    this.vel.copy(nb.toLocalDir(wv.sub(nb.velocity)));
+    this.forward.copy(nb.toLocalDir(wf));
+    this.up.copy(nb.toLocalDir(wu));
+    this.grounded = false;
+  }
+
   update(dt) {
-    const up = _up.copy(this.pos).normalize();
-    this.up.copy(up);
+    const body = this.body;
+    const radial = _radial.copy(this.pos).normalize();
+    const g = body.gravityAt(this.pos);
+    // The view turns to the new "down" smoothly (fast on the ground, slowly in flight).
+    this.up.lerp(radial, 1 - Math.exp(-(this.grounded ? 20 : 2.5) * dt)).normalize();
+    const up = this.up;
     this.forward.addScaledVector(up, -this.forward.dot(up)).normalize();
     _right.crossVectors(this.forward, up).normalize();
 
@@ -88,90 +129,121 @@ export class Player {
     const moving = _wish.lengthSq() > 0;
     if (moving) _wish.normalize();
     const running = k.has('ShiftLeft') || k.has('ShiftRight');
+    const downKey = k.has('KeyC') || k.has('ControlLeft');
 
     // Water state
-    const surf = waterRadius(up, this.waterTime);
+    const surf = body.waterRadius ? body.waterRadius(radial, this.waterTime) : -1e9;
     const feetR = this.pos.length();
     const depth = surf - feetR;
     this.swimming = depth > SWIM_DEPTH;
     const wading = !this.swimming && depth > 0.35;
 
-    let speed;
-    if (this.swimming) speed = running ? SWIM_FAST : SWIM;
-    else speed = (running ? RUN : WALK) * (wading ? 0.62 : 1);
-
-    let slowed = false;
-    // Uphill slowdown: the closer the slope is to the limit, the slower you go up it.
-    if (this.grounded && !this.swimming && moving) {
-      _down.copy(this.groundNormal).addScaledVector(up, -this.groundNormal.dot(up));
-      if (_down.lengthSq() > 1e-6) {
-        _down.normalize();
-        const uphill = Math.max(0, -_wish.dot(_down)); // 1 = straight uphill
-        const steep = THREE.MathUtils.smoothstep(1 - this.groundNormal.dot(up), 1 - SLOW_FROM, 1 - MAX_SLOPE);
-        speed *= 1 - uphill * steep * 0.8;
-        slowed = uphill * steep > 0.05;
-      }
+    // Jetpack
+    const airborne = !this.grounded && !this.swimming;
+    if (airborne) this.airTime += dt;
+    else {
+      this.airTime = 0;
+      this.jet = false;
     }
-
-    let vr = this.vel.dot(up);
-    _vt.copy(this.vel).addScaledVector(up, -vr);
-    // On too-steep ground the legs cannot push uphill, only across or down.
-    if (this.grounded && this.sliding) {
-      _down.copy(this.groundNormal).addScaledVector(up, -this.groundNormal.dot(up));
-      if (_down.lengthSq() > 1e-6) {
-        _down.normalize();
-        const up_ = _wish.dot(_down);
-        if (up_ < 0) _wish.addScaledVector(_down, -up_);
-      }
-    }
-    let accel = this.swimming ? 3.2 : this.grounded && !this.sliding ? 11 : 1.6;
-    if (this.grounded && this.sliding) accel = 0.8; // little grip: carried speed lasts
-    // Uphill with more speed than the slope allows: lose it gradually, so a
-    // run-up carries you further up.
-    else if (this.grounded && !this.swimming && slowed && _vt.length() > speed) accel = 2.5;
-    _vt.lerp(_wish.multiplyScalar(speed), 1 - Math.exp(-accel * dt));
-
-    // Too steep: gravity pulls you down the slope. Speed you carry in keeps
-    // you going up for a moment, then it runs out and you slide back.
-    if (this.grounded && this.sliding) {
-      _down.copy(this.groundNormal).addScaledVector(up, -this.groundNormal.dot(up));
-      if (_down.lengthSq() > 1e-6) {
-        _down.normalize();
-        const c = this.groundNormal.dot(up);
-        _vt.addScaledVector(_down, GRAVITY * Math.sqrt(1 - c * c) * dt);
-      }
-    }
+    if (airborne && k.has('Space') && this.airTime > JET_DELAY) this.jet = true;
+    this.thrusting = false;
 
     let jumped = false;
-    if (this.swimming) {
-      // Float at the surface; Space swims up, C or Ctrl dives.
-      const upKey = k.has('Space');
-      const downKey = k.has('KeyC') || k.has('ControlLeft');
-      let target;
-      if (upKey) target = 2.4;
-      else if (downKey) target = -2.4;
-      else target = THREE.MathUtils.clamp((surf - FLOAT_DEPTH - feetR) * 3, -2, 2);
-      vr += (target - vr) * (1 - Math.exp(-4 * dt));
-      this.grounded = false;
-    } else {
-      if (this.jumpQueued && this.grounded && !this.sliding) {
-        vr = JUMP;
-        this.grounded = false;
-        jumped = true;
+    if (this.jet) {
+      // Thrust in the camera frame; no drag, only gravity.
+      _look.copy(this.forward).multiplyScalar(Math.cos(this.pitch)).addScaledVector(up, Math.sin(this.pitch));
+      _thrust.set(0, 0, 0);
+      if (k.has('KeyW') || k.has('ArrowUp')) _thrust.add(_look);
+      if (k.has('KeyS') || k.has('ArrowDown')) _thrust.sub(_look);
+      if (k.has('KeyD') || k.has('ArrowRight')) _thrust.add(_right);
+      if (k.has('KeyA') || k.has('ArrowLeft')) _thrust.sub(_right);
+      if (_thrust.lengthSq() > 0) _thrust.normalize().multiplyScalar(JET_MOVE * (running ? JET_BOOST : 1));
+      if (k.has('Space')) _thrust.addScaledVector(up, JET_UP);
+      if (downKey) _thrust.addScaledVector(up, -JET_DOWN);
+      // Near top speed, thrust that would go faster is dropped.
+      const sp = this.vel.length();
+      if (sp > JET_MAX * 0.85) {
+        const along = _thrust.dot(this.vel) / sp;
+        if (along > 0) _thrust.addScaledVector(this.vel, (-along / sp) * THREE.MathUtils.smoothstep(sp, JET_MAX * 0.85, JET_MAX));
       }
-      vr -= GRAVITY * (wading ? 0.8 : 1) * dt;
+      if (k.has('KeyX') && sp > 0.01) _thrust.addScaledVector(this.vel, -Math.min(JET_BRAKE, sp / dt) / sp);
+      this.thrusting = _thrust.lengthSq() > 0;
+      this.vel.addScaledVector(_thrust, dt).addScaledVector(radial, -g * dt);
+      this.pos.addScaledVector(this.vel, dt);
+    } else {
+      let speed;
+      if (this.swimming) speed = running ? SWIM_FAST : SWIM;
+      else speed = (running ? RUN : WALK) * (wading ? 0.62 : 1);
+
+      // Uphill slowdown: the closer the slope is to the limit, the slower you go up it.
+      let slowed = false;
+      if (this.grounded && !this.swimming && moving) {
+        _down.copy(this.groundNormal).addScaledVector(radial, -this.groundNormal.dot(radial));
+        if (_down.lengthSq() > 1e-6) {
+          _down.normalize();
+          const uphill = Math.max(0, -_wish.dot(_down)); // 1 = straight uphill
+          const steep = THREE.MathUtils.smoothstep(1 - this.groundNormal.dot(radial), 1 - SLOW_FROM, 1 - MAX_SLOPE);
+          speed *= 1 - uphill * steep * 0.8;
+          slowed = uphill * steep > 0.05;
+        }
+      }
+
+      let vr = this.vel.dot(radial);
+      _vt.copy(this.vel).addScaledVector(radial, -vr);
+      // On too-steep ground the legs cannot push uphill, only across or down.
+      if (this.grounded && this.sliding) {
+        _down.copy(this.groundNormal).addScaledVector(radial, -this.groundNormal.dot(radial));
+        if (_down.lengthSq() > 1e-6) {
+          _down.normalize();
+          const u = _wish.dot(_down);
+          if (u < 0) _wish.addScaledVector(_down, -u);
+        }
+      }
+      let accel = this.swimming ? 3.2 : this.grounded && !this.sliding ? 11 : 1.6;
+      if (this.grounded && this.sliding) accel = 0.8; // little grip: carried speed lasts
+      // Uphill with more speed than the slope allows: lose it gradually, so a
+      // run-up carries you further up.
+      else if (this.grounded && !this.swimming && slowed && _vt.length() > speed) accel = 2.5;
+      _vt.lerp(_wish.multiplyScalar(speed), 1 - Math.exp(-accel * dt));
+
+      // Too steep: gravity pulls you down the slope. Speed you carry in keeps
+      // you going up for a moment, then it runs out and you slide back.
+      if (this.grounded && this.sliding) {
+        _down.copy(this.groundNormal).addScaledVector(radial, -this.groundNormal.dot(radial));
+        if (_down.lengthSq() > 1e-6) {
+          _down.normalize();
+          const c = this.groundNormal.dot(radial);
+          _vt.addScaledVector(_down, g * Math.sqrt(1 - c * c) * dt);
+        }
+      }
+
+      if (this.swimming) {
+        // Float at the surface; Space swims up, C or Ctrl dives.
+        let target;
+        if (k.has('Space')) target = 2.4;
+        else if (downKey) target = -2.4;
+        else target = THREE.MathUtils.clamp((surf - FLOAT_DEPTH - feetR) * 3, -2, 2);
+        vr += (target - vr) * (1 - Math.exp(-4 * dt));
+        this.grounded = false;
+      } else {
+        if (this.jumpQueued && this.grounded && !this.sliding) {
+          vr = JUMP * Math.sqrt(g / 7.5); // same jump height on every body, longer hang in low gravity
+          this.grounded = false;
+          jumped = true;
+        }
+        vr -= g * (wading ? 0.8 : 1) * dt;
+      }
+      this.vel.copy(_vt).addScaledVector(radial, vr);
+      this.pos.addScaledVector(this.vel, dt);
     }
     this.jumpQueued = false;
 
-    this.vel.copy(_vt).addScaledVector(up, vr);
-    this.pos.addScaledVector(this.vel, dt);
-
     // Collisions and ground
-    const newUp = _up.copy(this.pos).normalize();
-    let ground = surfaceRadius(newUp);
+    const newUp = _radial.copy(this.pos).normalize();
+    let ground = body.surfaceRadius(newUp);
     let onRock = false;
     const fr = this.pos.length();
-    for (const c of this.colliders) {
+    for (const c of body.colliders) {
       _diff.copy(this.pos).sub(c.p);
       if (_diff.lengthSq() > 64) continue;
       _diff.addScaledVector(newUp, -_diff.dot(newUp));
@@ -206,17 +278,18 @@ export class Player {
 
     const r = this.pos.length();
     const vrNow = this.vel.dot(newUp);
-    const stick = this.grounded && !jumped && r - ground < 0.45 && vrNow <= 0.5;
+    const stick = this.grounded && !jumped && !this.thrusting && r - ground < 0.45 && vrNow <= 0.5;
     if (r <= ground || stick) {
       if (!this.grounded && vrNow < -3) this.landDip = Math.min(0.28, -vrNow * 0.028);
       this.pos.setLength(ground);
       this.vel.addScaledVector(newUp, -vrNow);
+      if (!this.grounded && this.jet) this.vel.multiplyScalar(0.3); // landing scrubs flight speed
       this.grounded = true;
     } else {
       this.grounded = false;
     }
     if (this.grounded && !onRock) {
-      surfaceNormal(newUp, this.groundNormal);
+      body.surfaceNormal(newUp, this.groundNormal);
       this.sliding = this.groundNormal.dot(newUp) < MAX_SLOPE;
     } else {
       this.groundNormal.copy(newUp);
@@ -233,8 +306,14 @@ export class Player {
     if (into < 0) this.vel.addScaledVector(_diff, -into / dx);
   }
 
-  updateCamera(dt, up, running, moving) {
-    const tangentSpeed = Math.sqrt(Math.max(0, this.vel.lengthSq() - this.vel.dot(up) ** 2));
+  // Altitude of the feet above the body's surface.
+  altitude() {
+    const d = _cam.copy(this.pos).normalize();
+    return this.pos.length() - this.body.surfaceRadius(d);
+  }
+
+  updateCamera(dt, radial, running, moving) {
+    const tangentSpeed = Math.sqrt(Math.max(0, this.vel.lengthSq() - this.vel.dot(radial) ** 2));
     const bobTarget = this.grounded ? Math.min(1, tangentSpeed / RUN) : 0;
     this.bobAmp += (bobTarget - this.bobAmp) * (1 - Math.exp(-8 * dt));
     this.bobPhase += dt * (4 + tangentSpeed * 1.25);
@@ -245,24 +324,30 @@ export class Player {
     const rollTarget = this.swimming ? Math.sin(this.waterTime * 1.3) * 0.035 : 0;
     this.roll += (rollTarget - this.roll) * (1 - Math.exp(-3 * dt));
 
-    const targetFov = running && moving && !this.swimming ? 78 : 70;
+    const boosting = this.jet && running && this.thrusting;
+    const targetFov = (running && moving && !this.swimming && this.grounded) || boosting ? 78 : 70;
     this.fov += (targetFov - this.fov) * (1 - Math.exp(-5 * dt));
     if (Math.abs(this.camera.fov - this.fov) > 0.01) {
       this.camera.fov = this.fov;
       this.camera.updateProjectionMatrix();
     }
 
-    this.up.copy(up);
+    const up = this.up;
     _right.crossVectors(this.forward, up).normalize();
-    this.camera.position
+    // Local camera position, then into the world through the body.
+    _cam
       .copy(this.pos)
-      .addScaledVector(up, EYE + bob - this.landDip)
+      .addScaledVector(radial, EYE + bob - this.landDip)
       .addScaledVector(_right, sway);
+    this.camera.position.copy(this.body.toWorldPoint(_cam));
     _back.copy(this.forward).negate();
     _m.makeBasis(_right, up, _back);
     _q.setFromRotationMatrix(_m);
     _qp.setFromAxisAngle(_x, this.pitch);
     _qr.setFromAxisAngle(_z, this.roll);
-    this.camera.quaternion.copy(_q).multiply(_qp).multiply(_qr);
+    this.camera.quaternion.copy(this.body.quaternion).multiply(_q).multiply(_qp).multiply(_qr);
+
+    this.worldPos.copy(this.body.toWorldPoint(_cam.copy(this.pos)));
+    this.worldUp.copy(this.body.toWorldDir(_cam.copy(up)));
   }
 }

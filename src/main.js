@@ -15,6 +15,9 @@ import { mulberry32 } from './noise.js';
 import { buildClouds } from './clouds.js';
 import { wind } from './wind.js';
 import { GrassField } from './grassfield.js';
+import { Body, dominantBody } from './bodies.js';
+import { buildMoon, moonHeight, MOON_RADIUS } from './moon.js';
+import { terrainHeight } from './planet.js';
 import { EffectComposer } from 'three/addons/postprocessing/EffectComposer.js';
 import { RenderPass } from 'three/addons/postprocessing/RenderPass.js';
 import { UnrealBloomPass } from 'three/addons/postprocessing/UnrealBloomPass.js';
@@ -87,8 +90,53 @@ scene.add(sun, sun.target);
 const hemi = new THREE.HemisphereLight(0xaaccff, 0x332a20, 1.0);
 scene.add(hemi);
 
+// --- Solar system ----------------------------------------------------------
+// Home stays at the world origin; its day is the sky turning around it.
+// The sun is far away along sunDir (drawn by the sky, lights everything).
+// The moon is a real body on an orbit you can fly to with the jetpack.
+const home = new Body({
+  name: 'home',
+  radius: RADIUS,
+  gravity: 7.5,
+  gRef: RADIUS + 40, // full gravity up to the mountain tops
+  heightFn: terrainHeight,
+  waterRadius,
+  colliders,
+  atmosphere: true,
+});
+const moonParts = buildMoon();
+scene.add(moonParts.root);
+const moon = new Body({
+  name: 'moon',
+  radius: MOON_RADIUS,
+  gravity: 3.0,
+  gRef: MOON_RADIUS + 8,
+  heightFn: moonHeight,
+  colliders: moonParts.colliders,
+  root: moonParts.root,
+});
+const bodies = [home, moon];
+
+const MOON_ORBIT = 660; // metres, centre to centre
+const MOON_PERIOD = 720; // seconds
+const orbitA = spawnDir.clone().multiplyScalar(0.55).addScaledVector(north, 0.83).normalize();
+const orbitB = east.clone().multiplyScalar(0.94).addScaledVector(spawnDir, 0.2);
+orbitB.addScaledVector(orbitA, -orbitB.dot(orbitA)).normalize();
+const orbitN = new THREE.Vector3().crossVectors(orbitA, orbitB);
+let orbitAngle = 0.25;
+const _mp = new THREE.Vector3();
+const _mq = new THREE.Quaternion();
+function placeMoon(dt) {
+  orbitAngle += (dt * Math.PI * 2) / MOON_PERIOD;
+  _mp.copy(orbitA).multiplyScalar(Math.cos(orbitAngle) * MOON_ORBIT).addScaledVector(orbitB, Math.sin(orbitAngle) * MOON_ORBIT);
+  _mq.setFromAxisAngle(orbitN, orbitAngle); // tidally locked: one face toward home
+  moon.place(_mp, _mq, dt);
+}
+placeMoon(0);
+moon.velocity.set(0, 0, 0);
+
 // --- Player ----------------------------------------------------------------
-const player = new Player(camera, colliders);
+const player = new Player(camera, home);
 player.spawn(spawnDir, fire.group.position);
 grassField.rebuildNow(player.pos);
 
@@ -114,13 +162,17 @@ function updateSky(dt) {
   celestialQ.setFromAxisAngle(axis, dayAngle);
   sunDir.copy(spawnDir).applyQuaternion(celestialQ);
 
-  const up = player.up;
+  const body = player.body;
+  const up = player.worldUp;
   // Horizon dip: from higher up you see (and get light from) a sun that is
   // already below the local horizon.
-  const eyeR = camera.position.length();
-  const dip = Math.sqrt(Math.max(0, 1 - ((RADIUS + SEA) / Math.max(eyeR, RADIUS + SEA)) ** 2));
+  const eyeR = camera.position.distanceTo(body.position);
+  const horizonR = body === home ? RADIUS + SEA : body.radius;
+  const dip = Math.sqrt(Math.max(0, 1 - (horizonR / Math.max(eyeR, horizonR)) ** 2));
   const sunUp = sunDir.dot(up) + dip;
   const { day, dusk } = skyFactors(sunUp);
+  // Air: 1 near home, fading out with height; none on the moon.
+  const atm = body.atmosphere ? 1 - THREE.MathUtils.smoothstep(eyeR - RADIUS, 90, 420) : 0;
 
   sky.mesh.position.copy(camera.position);
   sky.uniforms.uUp.value.copy(up);
@@ -128,12 +180,13 @@ function updateSky(dt) {
   sky.uniforms.uDip.value = dip;
   sky.uniforms.uCelInv.value.setFromMatrix4(tmpMat4.makeRotationFromQuaternion(celInv.copy(celestialQ).invert()));
   sky.uniforms.uNight.value = 1 - day;
+  sky.uniforms.uAtm.value = atm;
 
   celestial.group.position.copy(camera.position);
   celestial.group.quaternion.copy(celestialQ);
-  celestial.starMat.opacity = 1 - day * 0.97;
-  // Daytime atmosphere washes out the giant and the moon.
-  for (const mat of celestial.hazed) mat.opacity = 1 - day * 0.45;
+  celestial.starMat.opacity = 1 - day * 0.97 * atm;
+  // Daytime atmosphere washes out the giant.
+  for (const mat of celestial.hazed) mat.opacity = 1 - day * 0.45 * atm;
 
   // Fog follows the horizon colour.
   const fog = scene.fog.color;
@@ -144,15 +197,19 @@ function updateSky(dt) {
   const sunStrength = THREE.MathUtils.smoothstep(sunUp, -0.06, 0.18);
   sun.intensity = 3.2 * sunStrength;
   sun.color.copy(warm).lerp(white, THREE.MathUtils.smoothstep(sunUp, 0.06, 0.55));
-  sun.position.copy(player.pos).addScaledVector(sunDir, 150);
-  sun.target.position.copy(player.pos);
+  sun.position.copy(player.worldPos).addScaledVector(sunDir, 150);
+  sun.target.position.copy(player.worldPos);
   sun.castShadow = sunStrength > 0.01;
 
   hemi.position.copy(up);
   hemi.color.setRGB(0.07, 0.09, 0.18).lerp(tmpColor.setRGB(0.55, 0.68, 0.95), day);
   hemi.groundColor.setRGB(0.02, 0.02, 0.03).lerp(tmpColor.setRGB(0.34, 0.29, 0.2), day);
   hemi.intensity = 0.55 + 0.6 * day;
-  renderer.toneMappingExposure = 1.0 + (1 - day) * 0.5;
+  // In space there is no sky light: dim, neutral fill only.
+  hemi.color.lerp(tmpColor.setRGB(0.22, 0.24, 0.3), 1 - atm);
+  hemi.groundColor.lerp(tmpColor.setRGB(0.05, 0.05, 0.06), 1 - atm);
+  hemi.intensity = THREE.MathUtils.lerp(0.45, hemi.intensity, atm);
+  renderer.toneMappingExposure = 1.0 + (1 - day) * 0.5 * atm;
 
   // Water lighting follows the same sun and sky.
   const wu = water.uniforms;
@@ -171,12 +228,12 @@ function updateSky(dt) {
 
   // Under water: close blue haze.
   const camDir = tmpDir.copy(camera.position).normalize();
-  const under = eyeR < waterRadius(camDir, waterTime);
+  const under = body === home && eyeR < waterRadius(camDir, waterTime);
   if (under) {
     fog.setRGB(0.02, 0.16, 0.24).multiplyScalar(0.25 + 0.75 * day);
     scene.fog.density = 0.09;
   } else {
-    scene.fog.density = 0.0028;
+    scene.fog.density = 0.0028 * atm;
   }
 }
 
@@ -322,8 +379,10 @@ function step(dt) {
   waterTime += dt;
   wind.uTime.value += dt;
   player.waterTime = waterTime;
+  placeMoon(dt);
+  player.switchBody(dominantBody(bodies, player.worldPos));
   player.update(dt);
-  grassField.update(player.pos);
+  if (player.body === home && player.altitude() < 60) grassField.update(player.pos);
   updateSky(dt);
   fire.update(dt);
   clouds.group.rotateOnAxis(axis, dt * 0.004);
@@ -339,6 +398,9 @@ window.__world = {
   renderer,
   bloom,
   grassField,
+  bodies,
+  home,
+  moon,
   step,
   setTime: (a) => (dayAngle = a),
   get time() {

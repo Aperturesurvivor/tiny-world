@@ -420,7 +420,7 @@ function mergeGeometriesSimple(geos) {
   return out;
 }
 
-function jitteredRock() {
+export function jitteredRock() {
   const geo = new THREE.IcosahedronGeometry(1, 1);
   const p = geo.attributes.position;
   const v = new THREE.Vector3();
