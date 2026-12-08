@@ -2,6 +2,7 @@ import * as THREE from 'three';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 import { RADIUS, SEA, terrainHeight, meshSag, meshRadius } from './planet.js';
 import { LEVEL_H } from './buildings.js';
+import { Fisher } from './fisher.js';
 import { PLAN, streetSamples, distToLine, piazzaE, inPoly, streetDist } from './townplan.js';
 
 // Village life around the houses (temperate Mediterranean), laid out by the
@@ -816,6 +817,16 @@ export class Village {
       this.flat.add(G.pot, m.clone().multiply(new THREE.Matrix4().makeRotationX(Math.PI)).multiply(new THREE.Matrix4().makeTranslation(0, -1, 0)), C('#3f6fa6'));
       this.flat.add(G.box, frameAt(bq, u, br + 0.36, 1.2, 0.06, 0.3), COL.wood);
       this.boat = { q: bq, r: br };
+      // A fisherman near the end, on the other side from the boat, facing
+      // out to sea. (Made once; his group survives rebuilds.)
+      if (!this.fisher) this.fisher = new Fisher();
+      const fq = start.clone().addScaledVector(n, (j.len - 0.9) / RADIUS).addScaledVector(u, -0.35 / RADIUS).normalize();
+      const fr = Math.max(deck, groundR(fq) + 0.05) + 0.08;
+      const face = n.clone().applyAxisAngle(fq, -0.35);
+      this.fisher.place(fq, face, fr, RADIUS + SEA);
+      this.group.add(this.fisher.group);
+      this.colliders.push({ kind: 'tree', p: fq.clone().multiplyScalar(fr), r: 0.45 });
+      this.spots.push([fq.clone(), 0.8]);
     }
   }
 
@@ -1410,6 +1421,7 @@ export class Village {
 
   update(dt, windDir) {
     this.time += dt;
+    this.fisher?.update(dt);
     // The bell rings for a few seconds every minute.
     if (this.bell) {
       const ph = this.time % 60;
