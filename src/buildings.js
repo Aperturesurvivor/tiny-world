@@ -460,7 +460,10 @@ export class Buildings {
       const wp = corners[(i + 3) % 4];
       const fA = supported(wn, L) ? 1 : 0;
       const fB = supported(wp, L) ? 1 : 0;
-      const fC = corners.some((x) => x !== v && supported(x, L)) ? 1 : 0;
+      // The outer corner stands on a column (see the roofs pass) unless the
+      // whole quarter is this house.
+      const column = !corners.every((x) => same(x, L, key(v, L)));
+      const fC = column || corners.some((x) => x !== v && supported(x, L)) ? 1 : 0;
       const pv = P(v), mA = mid(v, wn), c = center(q), mB = mid(wp, v);
       const r0 = this.datum.get(key(v, L)) + L * LEVEL_H;
       return (s, t) => {
@@ -471,7 +474,11 @@ export class Buildings {
           .addScaledVector(c, cc)
           .addScaledVector(mB, d)
           .normalize();
-        const f = Math.min(1, fA * b + fC * cc + fB * d);
+        // Along each outer edge of the quarter, an edge supported at both
+        // ends gets a round arch (full drop at the ends, none in the
+        // middle); one end only, a quarter arch. The inside blends the two.
+        const g = (e0, e1, x) => (e0 && e1 ? Math.abs(2 * x - 1) : e0 ? 1 - x : e1 ? x : 0);
+        const f = Math.min(1, Math.max(s * g(fA, fC, t), t * g(fB, fC, s)));
         return at(dir, r0 - ARCH * (1 - Math.sqrt(Math.max(0, 1 - f * f))));
       };
     };
