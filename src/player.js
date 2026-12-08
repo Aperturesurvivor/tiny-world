@@ -1,24 +1,34 @@
 import * as THREE from 'three';
-import { RADIUS, SEA, surfaceRadius, tangentBasis } from './planet.js';
+import { surfaceRadius, surfaceNormal, tangentBasis } from './planet.js';
+import { waterRadius } from './water.js';
 
 const GRAVITY = 7.5;
 const WALK = 4.2;
 const RUN = 8.2;
+const SWIM = 2.8;
+const SWIM_FAST = 4.4;
 const JUMP = 4.8;
 const EYE = 1.65;
 const BODY_RADIUS = 0.35;
 const SENS = 0.0022;
+const STEP = 0.4; // rocks lower than this can be stepped onto
+const MAX_SLOPE = 0.74; // cos(~42 deg): steeper ground cannot be climbed
+const SWIM_DEPTH = 1.3; // feet this far under the surface -> swimming
+const FLOAT_DEPTH = 1.38; // where the feet float when idle (eye just above water)
 
 const _up = new THREE.Vector3();
 const _right = new THREE.Vector3();
 const _wish = new THREE.Vector3();
 const _vt = new THREE.Vector3();
 const _diff = new THREE.Vector3();
+const _down = new THREE.Vector3();
 const _back = new THREE.Vector3();
 const _m = new THREE.Matrix4();
 const _q = new THREE.Quaternion();
 const _qp = new THREE.Quaternion();
+const _qr = new THREE.Quaternion();
 const _x = new THREE.Vector3(1, 0, 0);
+const _z = new THREE.Vector3(0, 0, 1);
 
 export class Player {
   constructor(camera, colliders) {
@@ -29,13 +39,18 @@ export class Player {
     this.forward = new THREE.Vector3();
     this.pitch = 0;
     this.grounded = false;
+    this.swimming = false;
+    this.sliding = false;
+    this.groundNormal = new THREE.Vector3(0, 1, 0);
     this.keys = new Set();
     this.jumpQueued = false;
     this.bobPhase = 0;
     this.bobAmp = 0;
     this.landDip = 0;
+    this.roll = 0;
     this.fov = camera.fov;
     this.up = new THREE.Vector3(0, 1, 0);
+    this.waterTime = 0;
   }
 
   spawn(dir, faceToward) {
@@ -60,7 +75,6 @@ export class Player {
   update(dt) {
     const up = _up.copy(this.pos).normalize();
     this.up.copy(up);
-    // Keep forward on the local tangent plane as we move around the sphere.
     this.forward.addScaledVector(up, -this.forward.dot(up)).normalize();
     _right.crossVectors(this.forward, up).normalize();
 
@@ -72,44 +86,97 @@ export class Player {
     if (k.has('KeyA') || k.has('ArrowLeft')) _wish.sub(_right);
     const moving = _wish.lengthSq() > 0;
     if (moving) _wish.normalize();
-
     const running = k.has('ShiftLeft') || k.has('ShiftRight');
-    const inWater = this.pos.length() < RADIUS + SEA - 0.6;
-    const speed = (running ? RUN : WALK) * (inWater ? 0.5 : 1);
+
+    // Water state
+    const surf = waterRadius(up, this.waterTime);
+    const feetR = this.pos.length();
+    const depth = surf - feetR;
+    this.swimming = depth > SWIM_DEPTH;
+    const wading = !this.swimming && depth > 0.35;
+
+    let speed;
+    if (this.swimming) speed = running ? SWIM_FAST : SWIM;
+    else speed = (running ? RUN : WALK) * (wading ? 0.62 : 1);
 
     let vr = this.vel.dot(up);
     _vt.copy(this.vel).addScaledVector(up, -vr);
-    const accel = this.grounded ? 11 : 1.6;
+    const accel = this.swimming ? 3.2 : this.grounded && !this.sliding ? 11 : 1.6;
     _vt.lerp(_wish.multiplyScalar(speed), 1 - Math.exp(-accel * dt));
 
-    let jumped = false;
-    if (this.jumpQueued && this.grounded) {
-      vr = JUMP;
-      this.grounded = false;
-      jumped = true;
-    }
-    this.jumpQueued = false;
-    vr -= GRAVITY * (inWater ? 0.35 : 1) * dt;
-    this.vel.copy(_vt).addScaledVector(up, vr);
-    this.pos.addScaledVector(this.vel, dt);
-
-    // Push out of tree trunks and large rocks (cylinders along local up).
-    for (const c of this.colliders) {
-      _diff.copy(this.pos).sub(c.p);
-      if (_diff.lengthSq() > 25) continue;
-      _diff.addScaledVector(up, -_diff.dot(up));
-      const min = c.r + BODY_RADIUS;
-      const dist = _diff.length();
-      if (dist < min && dist > 1e-5) {
-        this.pos.addScaledVector(_diff, (min - dist) / dist);
-        const into = this.vel.dot(_diff) / dist;
-        if (into < 0) this.vel.addScaledVector(_diff, -into / dist);
+    // Too steep: no walking uphill, slide down.
+    if (this.grounded && this.sliding) {
+      _down.copy(this.groundNormal).addScaledVector(up, -this.groundNormal.dot(up));
+      if (_down.lengthSq() > 1e-6) {
+        _down.normalize();
+        const along = _vt.dot(_down);
+        if (along < 0) _vt.addScaledVector(_down, -along);
+        _vt.addScaledVector(_down, GRAVITY * (1 - this.groundNormal.dot(up)) * 2.2 * dt);
       }
     }
 
-    // Ground: snap and stick when walking downhill.
+    let jumped = false;
+    if (this.swimming) {
+      // Float at the surface; Space swims up, C or Ctrl dives.
+      const upKey = k.has('Space');
+      const downKey = k.has('KeyC') || k.has('ControlLeft');
+      let target;
+      if (upKey) target = 2.4;
+      else if (downKey) target = -2.4;
+      else target = THREE.MathUtils.clamp((surf - FLOAT_DEPTH - feetR) * 3, -2, 2);
+      vr += (target - vr) * (1 - Math.exp(-4 * dt));
+      this.grounded = false;
+    } else {
+      if (this.jumpQueued && this.grounded && !this.sliding) {
+        vr = JUMP;
+        this.grounded = false;
+        jumped = true;
+      }
+      vr -= GRAVITY * (wading ? 0.8 : 1) * dt;
+    }
+    this.jumpQueued = false;
+
+    this.vel.copy(_vt).addScaledVector(up, vr);
+    this.pos.addScaledVector(this.vel, dt);
+
+    // Collisions and ground
     const newUp = _up.copy(this.pos).normalize();
-    const ground = surfaceRadius(newUp);
+    let ground = surfaceRadius(newUp);
+    let onRock = false;
+    const fr = this.pos.length();
+    for (const c of this.colliders) {
+      _diff.copy(this.pos).sub(c.p);
+      if (_diff.lengthSq() > 64) continue;
+      _diff.addScaledVector(newUp, -_diff.dot(newUp));
+      const dx = _diff.length();
+      if (c.kind === 'rock') {
+        const feetH = fr - c.base;
+        if (feetH >= c.top) continue; // above it: nothing to hit
+        const surfH = dx < c.r ? c.top * Math.sqrt(1 - (dx / c.r) ** 2) : 0;
+        // On top (landed from above, or walking along it).
+        if (dx < c.r && feetH >= surfH - 0.12) {
+          if (c.base + surfH > ground) {
+            ground = c.base + surfH;
+            onRock = true;
+          }
+          continue;
+        }
+        // Low rocks are stepped onto.
+        if (c.top - Math.max(feetH, 0) <= STEP) {
+          if (dx < c.r && c.base + surfH > ground) {
+            ground = c.base + surfH;
+            onRock = true;
+          }
+          continue;
+        }
+        const h = Math.max(feetH, 0) / c.top;
+        const wallR = c.r * Math.sqrt(Math.max(0, 1 - h * h));
+        this.pushOut(dx, wallR + BODY_RADIUS * 0.7, newUp);
+      } else {
+        this.pushOut(dx, c.r + BODY_RADIUS, newUp);
+      }
+    }
+
     const r = this.pos.length();
     const vrNow = this.vel.dot(newUp);
     const stick = this.grounded && !jumped && r - ground < 0.45 && vrNow <= 0.5;
@@ -121,33 +188,54 @@ export class Player {
     } else {
       this.grounded = false;
     }
+    if (this.grounded && !onRock) {
+      surfaceNormal(newUp, this.groundNormal);
+      this.sliding = this.groundNormal.dot(newUp) < MAX_SLOPE;
+    } else {
+      this.groundNormal.copy(newUp);
+      this.sliding = false;
+    }
 
-    // Camera feel: bob, landing dip, run FOV.
-    const tangentSpeed = Math.sqrt(Math.max(0, this.vel.lengthSq() - this.vel.dot(newUp) ** 2));
+    this.updateCamera(dt, newUp, running, moving);
+  }
+
+  pushOut(dx, min, up) {
+    if (dx >= min || dx < 1e-5) return;
+    this.pos.addScaledVector(_diff, (min - dx) / dx);
+    const into = this.vel.dot(_diff) / dx;
+    if (into < 0) this.vel.addScaledVector(_diff, -into / dx);
+  }
+
+  updateCamera(dt, up, running, moving) {
+    const tangentSpeed = Math.sqrt(Math.max(0, this.vel.lengthSq() - this.vel.dot(up) ** 2));
     const bobTarget = this.grounded ? Math.min(1, tangentSpeed / RUN) : 0;
     this.bobAmp += (bobTarget - this.bobAmp) * (1 - Math.exp(-8 * dt));
     this.bobPhase += dt * (4 + tangentSpeed * 1.25);
     this.landDip *= Math.exp(-7 * dt);
     const bob = Math.sin(this.bobPhase * 2) * 0.045 * this.bobAmp;
     const sway = Math.cos(this.bobPhase) * 0.025 * this.bobAmp;
+    // Gentle roll while swimming.
+    const rollTarget = this.swimming ? Math.sin(this.waterTime * 1.3) * 0.035 : 0;
+    this.roll += (rollTarget - this.roll) * (1 - Math.exp(-3 * dt));
 
-    const targetFov = running && moving ? 78 : 70;
+    const targetFov = running && moving && !this.swimming ? 78 : 70;
     this.fov += (targetFov - this.fov) * (1 - Math.exp(-5 * dt));
     if (Math.abs(this.camera.fov - this.fov) > 0.01) {
       this.camera.fov = this.fov;
       this.camera.updateProjectionMatrix();
     }
 
-    this.up.copy(newUp);
-    _right.crossVectors(this.forward, newUp).normalize();
+    this.up.copy(up);
+    _right.crossVectors(this.forward, up).normalize();
     this.camera.position
       .copy(this.pos)
-      .addScaledVector(newUp, EYE + bob - this.landDip)
+      .addScaledVector(up, EYE + bob - this.landDip)
       .addScaledVector(_right, sway);
     _back.copy(this.forward).negate();
-    _m.makeBasis(_right, newUp, _back);
+    _m.makeBasis(_right, up, _back);
     _q.setFromRotationMatrix(_m);
     _qp.setFromAxisAngle(_x, this.pitch);
-    this.camera.quaternion.copy(_q).multiply(_qp);
+    _qr.setFromAxisAngle(_z, this.roll);
+    this.camera.quaternion.copy(_q).multiply(_qp).multiply(_qr);
   }
 }

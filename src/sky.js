@@ -26,6 +26,7 @@ export function buildSky() {
   const uniforms = {
     uUp: { value: new THREE.Vector3(0, 1, 0) },
     uSun: { value: new THREE.Vector3(0, 1, 0) },
+    uDip: { value: 0 },
     uZenithDay: { value: PALETTE.zenithDay },
     uHorizonDay: { value: PALETTE.horizonDay },
     uZenithNight: { value: PALETTE.zenithNight },
@@ -48,12 +49,13 @@ export function buildSky() {
       }
     `,
     fragmentShader: /* glsl */ `
+      uniform float uDip;
       uniform vec3 uUp, uSun, uZenithDay, uHorizonDay, uZenithNight, uHorizonNight, uDusk;
       varying vec3 vDir;
       void main() {
         vec3 d = normalize(vDir);
-        float h = dot(d, uUp);
-        float s = dot(uSun, uUp);
+        float h = dot(d, uUp) + uDip;
+        float s = dot(uSun, uUp) + uDip;
         float day = smoothstep(-0.22, 0.25, s);
         float dusk = 1.0 - smoothstep(0.0, 0.42, abs(s + 0.04));
         float hz = pow(1.0 - clamp(h, 0.0, 1.0), 5.0);

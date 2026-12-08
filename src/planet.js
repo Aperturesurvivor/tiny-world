@@ -12,6 +12,8 @@ export function terrainHeight(d) {
   const r = 1 - Math.abs(fbm(d.x * 3.1 + 9.2, d.y * 3.1, d.z * 3.1 - 4.4, 4, 23));
   h += Math.max(0, c + 0.04) * r * r * r * 46;
   h += fbm(d.x * 14, d.y * 14, d.z * 14, 3, 37) * 0.7;
+  // Sea floor drops away from the coast: gentle beaches, deep open water.
+  if (h < SEA) h -= (h - SEA) * (h - SEA) * 0.22;
   return h;
 }
 
@@ -115,23 +117,6 @@ export function buildTerrain() {
   return mesh;
 }
 
-export function buildWater() {
-  const geo = new THREE.SphereGeometry(RADIUS + SEA, 160, 120);
-  const mat = new THREE.MeshStandardMaterial({
-    color: '#2f8c96',
-    roughness: 0.12,
-    metalness: 0.0,
-    transparent: true,
-    opacity: 0.78,
-    side: THREE.DoubleSide,
-    depthWrite: false,
-  });
-  const mesh = new THREE.Mesh(geo, mat);
-  mesh.receiveShadow = true;
-  mesh.renderOrder = 2;
-  return mesh;
-}
-
 const _up = new THREE.Vector3(0, 1, 0);
 
 function placeOnSurface(d, sink, scale, yaw, out) {
@@ -194,7 +179,7 @@ export function buildScatter(seed = 7, clearDir = null, clearMeters = 7) {
     crowns.setMatrixAt(placed, m);
     crownColor.setHSL(0.27 + rand() * 0.07, 0.45 + rand() * 0.15, 0.2 + rand() * 0.08);
     crowns.setColorAt(placed, crownColor);
-    colliders.push({ p: d.clone().multiplyScalar(surfaceRadius(d)), r: 0.28 * sc });
+    colliders.push({ kind: 'tree', p: d.clone().multiplyScalar(surfaceRadius(d)), r: 0.28 * sc });
     placed++;
   }
   trunks.count = placed;
@@ -227,7 +212,17 @@ export function buildScatter(seed = 7, clearDir = null, clearMeters = 7) {
     const g = 0.42 + rand() * 0.16;
     rockColor.setRGB(g, g * 0.96, g * 0.9);
     rocks.setColorAt(placed, rockColor);
-    if (sc > 0.7) colliders.push({ p: d.clone().multiplyScalar(surfaceRadius(d)), r: sc * 0.85 });
+    if (sc > 0.3) {
+      // Dome collider: walkable top, solid sides.
+      const base = surfaceRadius(d);
+      colliders.push({
+        kind: 'rock',
+        p: d.clone().multiplyScalar(base),
+        base,
+        r: ((s.x + s.z) / 2) * 0.92,
+        top: Math.max(0.1, s.y * 0.97 - sc * 0.25),
+      });
+    }
     placed++;
   }
   rocks.count = placed;

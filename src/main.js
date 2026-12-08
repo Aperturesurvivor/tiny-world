@@ -1,8 +1,8 @@
 import * as THREE from 'three';
 import {
   RADIUS,
+  SEA,
   buildTerrain,
-  buildWater,
   buildScatter,
   findSpawn,
   surfaceRadius,
@@ -10,6 +10,7 @@ import {
 } from './planet.js';
 import { buildSky, buildCelestial, skyFactors, PALETTE } from './sky.js';
 import { Player } from './player.js';
+import { buildWater, waterRadius } from './water.js';
 import { mulberry32 } from './noise.js';
 
 const canvas = document.querySelector('#scene');
@@ -34,13 +35,14 @@ tangentBasis(spawnDir, east, north);
 const fireDir = spawnDir.clone().addScaledVector(north, 3.6 / RADIUS).normalize();
 const terrain = buildTerrain();
 scene.add(terrain);
-scene.add(buildWater());
+const water = buildWater();
+scene.add(water.mesh);
 const { group: scatter, colliders } = buildScatter(7, fireDir, 6);
 scene.add(scatter);
 
 const fire = buildCampfire(fireDir);
 scene.add(fire.group);
-colliders.push({ p: fireDir.clone().multiplyScalar(surfaceRadius(fireDir)), r: 0.6 });
+colliders.push({ kind: 'tree', p: fireDir.clone().multiplyScalar(surfaceRadius(fireDir)), r: 0.6 });
 
 const clouds = buildClouds();
 scene.add(clouds);
@@ -84,6 +86,8 @@ const sunDir = new THREE.Vector3();
 const warm = new THREE.Color(1.0, 0.58, 0.32);
 const white = new THREE.Color(1.0, 0.96, 0.9);
 const tmpColor = new THREE.Color();
+const tmpDir = new THREE.Vector3();
+let waterTime = 0;
 
 function updateSky(dt) {
   dayAngle += (dt * timeScale * Math.PI * 2) / DAY_SECONDS;
@@ -91,12 +95,17 @@ function updateSky(dt) {
   sunDir.copy(spawnDir).applyQuaternion(celestialQ);
 
   const up = player.up;
-  const sunUp = sunDir.dot(up);
+  // Horizon dip: from higher up you see (and get light from) a sun that is
+  // already below the local horizon.
+  const eyeR = camera.position.length();
+  const dip = Math.sqrt(Math.max(0, 1 - ((RADIUS + SEA) / Math.max(eyeR, RADIUS + SEA)) ** 2));
+  const sunUp = sunDir.dot(up) + dip;
   const { day, dusk } = skyFactors(sunUp);
 
   sky.mesh.position.copy(camera.position);
   sky.uniforms.uUp.value.copy(up);
   sky.uniforms.uSun.value.copy(sunDir);
+  sky.uniforms.uDip.value = dip;
 
   celestial.group.position.copy(camera.position);
   celestial.group.quaternion.copy(celestialQ);
@@ -122,6 +131,24 @@ function updateSky(dt) {
   hemi.groundColor.setRGB(0.02, 0.02, 0.03).lerp(tmpColor.setRGB(0.34, 0.29, 0.2), day);
   hemi.intensity = 0.55 + 0.6 * day;
   renderer.toneMappingExposure = 1.0 + (1 - day) * 0.5;
+
+  // Water lighting follows the same sun and sky.
+  const wu = water.uniforms;
+  wu.uTime.value = waterTime;
+  wu.uSun.value.copy(sunDir);
+  wu.uSunColor.value.copy(sun.color).multiplyScalar(sun.intensity / 3.2);
+  wu.uAmbient.value.copy(hemi.color).multiplyScalar(hemi.intensity * 0.55);
+  wu.uSkyColor.value.copy(fog);
+
+  // Under water: close blue haze.
+  const camDir = tmpDir.copy(camera.position).normalize();
+  const under = eyeR < waterRadius(camDir, waterTime);
+  if (under) {
+    fog.setRGB(0.02, 0.16, 0.24).multiplyScalar(0.25 + 0.75 * day);
+    scene.fog.density = 0.09;
+  } else {
+    scene.fog.density = 0.0028;
+  }
 }
 
 // --- Campfire ----------------------------------------------------------------
@@ -297,6 +324,8 @@ function frame() {
 }
 
 function step(dt) {
+  waterTime += dt;
+  player.waterTime = waterTime;
   player.update(dt);
   updateSky(dt);
   fire.update(dt);
