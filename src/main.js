@@ -201,6 +201,11 @@ grassField.rebuildNow(player.pos);
 
 // --- Time of day -----------------------------------------------------------
 const axis = new THREE.Vector3().crossVectors(spawnDir, east).normalize();
+// A painted moon in the sky (light only, nothing to visit): opposite the sun,
+// a little behind it, so it rises after sunset and lights the night.
+const moonBase = spawnDir.clone().negate().applyAxisAngle(axis, -0.55);
+const moonDir = new THREE.Vector3();
+const MOON_LIGHT = new THREE.Color(0.55, 0.66, 1.0);
 const DAY_SECONDS = 480;
 let dayAngle = -1.32; // early morning at spawn
 let timeScale = 1;
@@ -220,14 +225,23 @@ function updateSky(dt) {
   dayAngle += (dt * timeScale * Math.PI * 2) / DAY_SECONDS;
   celestialQ.setFromAxisAngle(axis, dayAngle);
   sunDir.copy(spawnDir).applyQuaternion(celestialQ);
+  moonDir.copy(moonBase).applyQuaternion(celestialQ);
 
   const body = player.body;
   const up = player.worldUp;
   // Horizon dip: from higher up you see (and get light from) a sun that is
   // already below the local horizon.
   const eyeR = camera.position.distanceTo(body.position);
-  const horizonR = body === home ? RADIUS + SEA : body.radius;
-  const dip = Math.sqrt(Math.max(0, 1 - (horizonR / Math.max(eyeR, horizonR)) ** 2));
+  // The horizon you see is the land around you, not the far sea: on this
+  // small planet the sea horizon from a hilltop is ~25 degrees down, which
+  // would keep the sky bright long after the sun sets behind the hills.
+  // So measure the dip from just below the ground under the eye.
+  const groundR = body.surfaceRadius(tmpDir.copy(camera.position).sub(body.position).normalize());
+  const horizonR = Math.max(body === home ? RADIUS + SEA : body.radius, groundR - 2);
+  // Near the ground, hills and trees make the horizon you see higher than a
+  // smooth sphere's: use less dip there; the full value higher up.
+  const dipScale = THREE.MathUtils.lerp(0.4, 1, THREE.MathUtils.smoothstep(eyeR - groundR, 5, 60));
+  const dip = dipScale * Math.sqrt(Math.max(0, 1 - (horizonR / Math.max(eyeR, horizonR)) ** 2));
   const sunUp = sunDir.dot(up) + dip;
   const { day, dusk } = skyFactors(sunUp);
   // Air: 1 near home, gone just above the clouds (48-74 m).
@@ -239,13 +253,16 @@ function updateSky(dt) {
   sky.uniforms.uDip.value = dip;
   sky.uniforms.uCelInv.value.setFromMatrix4(tmpMat4.makeRotationFromQuaternion(celInv.copy(celestialQ).invert()));
   sky.uniforms.uNight.value = 1 - day;
+  sky.uniforms.uMoon.value.copy(moonDir);
+  sky.uniforms.uMoonVis.value = 1 - THREE.MathUtils.smoothstep(day, 0.3, 0.8) * atm;
   sky.uniforms.uAtm.value = atm;
   atmosphere.uniforms.uSun.value.copy(sunDir);
   atmosphere.uniforms.uStrength.value = body === home ? 1 - atm : 1;
 
   celestial.group.position.copy(camera.position);
   celestial.group.quaternion.copy(celestialQ);
-  celestial.starMat.opacity = 1 - day * 0.97 * atm;
+  // Stars only once the sun is down (day < ~0.4), full at night.
+  celestial.starMat.opacity = 1 - THREE.MathUtils.smoothstep(day, 0.05, 0.4) * 0.97 * atm;
   // Daytime atmosphere washes out the giant.
   for (const mat of celestial.hazed) mat.opacity = 1 - day * 0.45 * atm;
 
@@ -256,18 +273,31 @@ function updateSky(dt) {
 
   // Sun
   const sunStrength = THREE.MathUtils.smoothstep(sunUp, -0.06, 0.18);
-  sun.intensity = 3.2 * sunStrength;
-  sun.color.copy(warm).lerp(white, THREE.MathUtils.smoothstep(sunUp, 0.06, 0.55));
-  sun.position.copy(player.worldPos).addScaledVector(sunDir, 150);
+  // Moonlight once the sun has gone (no overlap, so the light never jumps).
+  const moonUp = moonDir.dot(up) + dip;
+  const moonK = (1 - THREE.MathUtils.smoothstep(sunUp, -0.25, -0.06)) * THREE.MathUtils.smoothstep(moonUp, -0.04, 0.15) * atm;
+  const lightDir = sunStrength > 0 ? sunDir : moonDir;
+  if (sunStrength > 0) {
+    sun.intensity = 3.2 * sunStrength;
+    sun.color.copy(warm).lerp(white, THREE.MathUtils.smoothstep(sunUp, 0.06, 0.55));
+  } else {
+    sun.intensity = 0.6 * moonK;
+    sun.color.copy(MOON_LIGHT);
+  }
+  sun.position.copy(player.worldPos).addScaledVector(lightDir, 150);
   sun.target.position.copy(player.worldPos);
   // Shadows stay on (switching them rebuilds every shader and can flash).
   farSun.position.copy(sunDir).multiplyScalar(1000);
   farSun.target.position.set(0, 0, 0);
 
   hemi.position.copy(up);
-  hemi.color.setRGB(0.07, 0.09, 0.18).lerp(tmpColor.setRGB(0.55, 0.68, 0.95), day);
+  hemi.color.setRGB(0.09, 0.12, 0.24).lerp(tmpColor.setRGB(0.55, 0.68, 0.95), day);
   hemi.groundColor.setRGB(0.02, 0.02, 0.03).lerp(tmpColor.setRGB(0.34, 0.29, 0.2), day);
-  hemi.intensity = 0.55 + 0.6 * day;
+  hemi.intensity = 0.7 + 0.45 * day;
+  // Dusk: sky light turns from blue toward lavender, and dims a little, so
+  // the warm sun reads.
+  hemi.color.lerp(tmpColor.setRGB(0.6, 0.48, 0.6), dusk * 0.45);
+  hemi.intensity *= 1 - dusk * day * 0.25;
   // In space there is no sky light: dim, neutral fill only.
   hemi.color.lerp(tmpColor.setRGB(0.22, 0.24, 0.3), 1 - atm);
   hemi.groundColor.lerp(tmpColor.setRGB(0.05, 0.05, 0.06), 1 - atm);
@@ -277,7 +307,7 @@ function updateSky(dt) {
   // Water lighting follows the same sun and sky.
   const wu = water.uniforms;
   wu.uTime.value = waterTime;
-  wu.uSun.value.copy(sunDir);
+  wu.uSun.value.copy(lightDir);
   const homeFar = body !== home;
   wu.uSunColor.value.copy(sun.color).multiplyScalar(sun.intensity / 3.2);
   if (homeFar) wu.uSunColor.value.copy(white);
@@ -287,9 +317,11 @@ function updateSky(dt) {
 
   // Clouds share the light.
   const cu = clouds.uniforms;
-  cu.uSun.value.copy(sunDir);
-  cu.uSunColor.value.copy(sun.color).multiplyScalar(sunStrength);
-  cu.uAmbient.value.setRGB(0.045, 0.055, 0.1).lerp(tmpColor.setRGB(0.6, 0.67, 0.8), day);
+  cu.uSun.value.copy(lightDir);
+  if (sunStrength > 0) cu.uSunColor.value.copy(sun.color).multiplyScalar(sunStrength);
+  else cu.uSunColor.value.copy(MOON_LIGHT).multiplyScalar(0.12 * moonK);
+  // Night clouds: only a little lighter than the night sky, not glowing.
+  cu.uAmbient.value.setRGB(0.012, 0.016, 0.034).lerp(tmpColor.setRGB(0.6, 0.67, 0.8), day);
   cu.uDusk.value.copy(PALETTE.dusk).multiplyScalar(dusk * 0.55);
   if (homeFar) {
     cu.uSunColor.value.copy(white);
@@ -486,6 +518,7 @@ window.__world = {
   bodies,
   home,
   step,
+  sunDir,
   setTime: (a) => (dayAngle = a),
   get time() {
     return dayAngle;

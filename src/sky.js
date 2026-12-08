@@ -27,6 +27,8 @@ export function buildSky() {
   const uniforms = {
     uUp: { value: new THREE.Vector3(0, 1, 0) },
     uSun: { value: new THREE.Vector3(0, 1, 0) },
+    uMoon: { value: new THREE.Vector3(0, -1, 0) },
+    uMoonVis: { value: 0 },
     uDip: { value: 0 },
     uNight: { value: 0 },
     uAtm: { value: 1 },
@@ -54,7 +56,8 @@ export function buildSky() {
       }
     `,
     fragmentShader: /* glsl */ `
-      uniform float uDip, uNight, uAtm;
+      uniform float uDip, uNight, uAtm, uMoonVis;
+      uniform vec3 uMoon;
       uniform mat3 uCelInv;
       uniform vec3 uDuskHigh;
       uniform vec3 uUp, uSun, uZenithDay, uHorizonDay, uZenithNight, uHorizonNight, uDusk;
@@ -87,10 +90,14 @@ export function buildSky() {
         float toward = max(dot(d, uSun), 0.0);
         // Let the warm glow win over the blue horizon near the sun at dusk.
         hor *= mix(1.0, 0.4, dusk * (0.35 + 0.65 * pow(toward, 2.0)));
+        // Golden hour: peach horizon on the sun side.
+        hor = mix(hor, vec3(1.0, 0.66, 0.42), dusk * day * 0.55 * pow(toward, 1.5));
         vec3 col = mix(zen, hor, hz);
         float hzWide = pow(1.0 - clamp(h, 0.0, 1.0), 2.5);
         col += uDusk * dusk * (hz * 0.42 + hzWide * 0.9 * pow(toward, 2.0) + pow(toward, 10.0) * 0.3);
         col += vec3(0.9, 0.3, 0.35) * dusk * hzWide * 0.05;
+        // A broad warm glow around a low sun.
+        col += vec3(1.0, 0.5, 0.2) * dusk * pow(toward, 4.0) * (0.25 + 0.35 * hzWide);
         // Sun disk and halo; orange near the horizon (white in space).
         vec3 sunCol = mix(vec3(1.0, 0.36, 0.08), vec3(1.0, 0.92, 0.78), max(smoothstep(-0.02, 0.45, s), 1.0 - uAtm));
         col += sunCol * pow(toward, 64.0) * 0.45;
@@ -103,6 +110,12 @@ export function buildSky() {
         float dust = smoothstep(0.35, 0.75, vnoise(cd * 11.0 + 3.0));
         vec3 galaxy = vec3(0.045, 0.05, 0.08) * band * clump * (1.0 - dust * 0.7);
         col += galaxy * uNight * smoothstep(-0.1, 0.15, h);
+        // Moon: a pale disc with soft shading and a faint glow.
+        float md = dot(d, uMoon);
+        float disc = smoothstep(0.99955, 0.99972, md);
+        float shade = 0.75 + 0.25 * vnoise(d * 900.0);
+        vec3 moonCol = vec3(0.85, 0.9, 1.0);
+        col += moonCol * (disc * 0.9 * shade + pow(max(md, 0.0), 300.0) * 0.06 + pow(max(md, 0.0), 30.0) * 0.015) * uMoonVis;
         // Below the horizon fades to a deeper tone (mostly hidden by terrain).
         col *= mix(0.55, 1.0, smoothstep(-0.25, 0.02, h));
         // Out of the air: black space, the galaxy and a sharp sun.
