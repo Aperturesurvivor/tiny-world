@@ -215,7 +215,7 @@ export function buildScatter(seed = 7, clearDir = null, clearMeters = 7) {
   const bushCount = 1400;
   const bushes = new THREE.InstancedMesh(
     blobGeometry([[0, 0.45, 0, 0.6], [0.45, 0.35, 0.15, 0.45], [-0.4, 0.38, -0.2, 0.5]], 9),
-    addWind(new THREE.MeshStandardMaterial({ color: '#ffffff', roughness: 0.95, flatShading: true }), { amp: 0.04, height: 1 }),
+    addWind(new THREE.MeshStandardMaterial({ color: '#ffffff', roughness: 0.95, flatShading: true }), { amp: 0.04, height: 1, base: [0.0, 0.55] }),
     bushCount);
   placed = 0;
   for (let tries = 0; placed < bushCount && tries < 40000; tries++) {
@@ -244,7 +244,10 @@ export function buildScatter(seed = 7, clearDir = null, clearMeters = 7) {
   const rockCount = 700;
   const rocks = new THREE.InstancedMesh(
     jitteredRock(),
-    new THREE.MeshStandardMaterial({ color: '#ffffff', roughness: 0.95, flatShading: true }),
+    addWind(new THREE.MeshStandardMaterial({ color: '#ffffff', roughness: 0.95, flatShading: true }), {
+      amp: 0,
+      base: [-0.55, 0.45],
+    }),
     rockCount,
   );
   const rockColor = new THREE.Color();

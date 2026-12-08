@@ -2,13 +2,29 @@
 // across the land because the phase depends on each plant's world position.
 export const wind = { uTime: { value: 0 } };
 
-export function addWind(mat, { amp = 0.1, height = 1, tint = false, fade = null, groundNormal = false } = {}) {
+export function addWind(mat, { amp = 0.1, height = 1, tint = false, fade = null, groundNormal = false, base = null } = {}) {
   const a = amp.toFixed(4);
   const b = (amp * 0.6).toFixed(4);
   const hgt = height.toFixed(4);
   mat.onBeforeCompile = (shader) => {
     shader.uniforms.uTime = wind.uTime;
     let vs = shader.vertexShader;
+    if (base) {
+      // Near the ground: bend normals toward "up" (no bright undersides in a
+      // low sun) and darken, like the base of the grass.
+      const [b0, b1] = base.map((x) => x.toFixed(3));
+      // Done in the fragment shader so it also works with flatShading.
+      vs = 'varying float vBaseH;\nvarying vec3 vBaseUp;\n' + vs.replace(
+        '#include <beginnormal_vertex>',
+        `#include <beginnormal_vertex>
+  vBaseH = smoothstep(${b0}, ${b1}, position.y);
+  #ifdef USE_INSTANCING
+    vBaseUp = normalize(mat3(viewMatrix) * mat3(modelMatrix) * mat3(instanceMatrix) * vec3(0.0, 1.0, 0.0));
+  #else
+    vBaseUp = normalize(mat3(viewMatrix) * mat3(modelMatrix) * vec3(0.0, 1.0, 0.0));
+  #endif`,
+      );
+    }
     if (groundNormal) {
       // Shade like the ground under the plant (per-instance world normal),
       // so blades on a hill facing away from the sun are not lit.
@@ -38,6 +54,16 @@ export function addWind(mat, { amp = 0.1, height = 1, tint = false, fade = null,
         transformed.x += sw * ${a} * hN * hN;
         transformed.z += sw * ${b} * hN * hN;`,
       );
+    if (base) {
+      shader.fragmentShader =
+        'varying float vBaseH;\nvarying vec3 vBaseUp;\n' +
+        shader.fragmentShader
+          .replace('#include <color_fragment>', '#include <color_fragment>\n  diffuseColor.rgb *= mix(0.5, 1.0, vBaseH);')
+          .replace(
+            '#include <normal_fragment_begin>',
+            '#include <normal_fragment_begin>\n  normal = normalize(mix(normalize(vBaseUp), normal, 0.3 + 0.7 * vBaseH));',
+          );
+    }
     if (tint) {
       shader.fragmentShader =
         'varying float vWindH;\n' +
@@ -47,6 +73,6 @@ export function addWind(mat, { amp = 0.1, height = 1, tint = false, fade = null,
         );
     }
   };
-  mat.customProgramCacheKey = () => `wind-${a}-${hgt}-${tint}-${fade}-${groundNormal}`;
+  mat.customProgramCacheKey = () => `wind-${a}-${hgt}-${tint}-${fade}-${groundNormal}-${base}`;
   return mat;
 }
