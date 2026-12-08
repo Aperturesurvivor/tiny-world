@@ -1169,6 +1169,8 @@ export class Buildings {
     const onStreet = (cdir, D) => {
       if (!this.doorCost) return true;
       const front = cdir.clone().addScaledVector(nrm, 1.8 / D).normalize();
+      // A shop front only at street level: not on top of a tall stone base.
+      if (surfaceRadius(front) < D - 0.75) return false;
       return this.doorCost(front) < 1.7;
     };
     const shopDone = new Set();

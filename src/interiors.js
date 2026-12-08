@@ -55,7 +55,19 @@ const G = {
   barrel: new THREE.CylinderGeometry(0.85, 0.85, 1, 12, 4).translate(0, 0.5, 0),
   ball: new THREE.IcosahedronGeometry(1, 1).toNonIndexed(),
   cone: new THREE.ConeGeometry(1, 1, 10).translate(0, 0.5, 0).toNonIndexed(),
+  dome: new THREE.SphereGeometry(1, 16, 6, 0, Math.PI * 2, 0, Math.PI / 2).toNonIndexed(),
 };
+// A round-topped opening (oven mouth): width 1, height 1, base at y = 0.
+function archGeometry(w, h) {
+  const s = new THREE.Shape();
+  const r = w / 2;
+  s.moveTo(-r, 0);
+  s.lineTo(r, 0);
+  s.lineTo(r, h - r);
+  s.absarc(0, h - r, r, 0, Math.PI, false);
+  s.lineTo(-r, 0);
+  return new THREE.ShapeGeometry(s, 10);
+}
 // Barrel bulge.
 {
   const p = G.barrel.attributes.position;
@@ -490,13 +502,25 @@ export class Interiors {
           }
         });
         if (shop.name === 'bakery') {
-          // A brick oven in the corner, glowing.
+          // A brick oven in the corner: a stone base, a round dome, and an
+          // arched mouth facing the room with the fire glowing inside.
           const ox = hw - 0.9, oz = -hd + 0.9;
-          P.add(G.ball, ox, 0.9, oz, 0.75, 0.6, 0.75, COL.tileA, SURF.stone);
           P.box(ox - 0.8, ox + 0.8, 0, 0.9, oz - 0.8, oz + 0.8, COL.stone, SURF.stone);
-          const mouth = new THREE.Mesh(new THREE.PlaneGeometry(0.5, 0.32), this.glowMat);
-          mouth.position.set(ox - 0.35, R + 1.05, oz + 0.62);
-          mouth.rotation.y = -0.6;
+          P.add(G.dome, ox, 0.9, oz, 0.74, 0.7, 0.74, COL.tileA, SURF.stone);
+          const face = -Math.PI / 4; // toward the room (−x, +z)
+          const fx = -Math.SQRT1_2, fz = Math.SQRT1_2;
+          // Brick rim, a dark inside, then the glow at the back.
+          const rim = new THREE.Mesh(archGeometry(0.58, 0.46), new THREE.MeshStandardMaterial({ color: COL.stone, roughness: 0.9 }));
+          rim.position.set(ox + fx * 0.69, R + 0.9, oz + fz * 0.69);
+          rim.rotation.y = face;
+          this.root.add(rim);
+          const hole = new THREE.Mesh(archGeometry(0.44, 0.36), new THREE.MeshBasicMaterial({ color: '#1a0c06' }));
+          hole.position.set(ox + fx * 0.705, R + 0.9, oz + fz * 0.705);
+          hole.rotation.y = face;
+          this.root.add(hole);
+          const mouth = new THREE.Mesh(archGeometry(0.3, 0.22), this.glowMat);
+          mouth.position.set(ox + fx * 0.715, R + 0.9, oz + fz * 0.715);
+          mouth.rotation.y = face;
           this.root.add(mouth);
           solid(ox - 0.8, ox + 0.8, oz - 0.8, oz + 0.8, 1.6);
           for (let i = 0; i < 5; i++) P.add(G.ball, -hw + 0.9 + i * 0.32, 1.02, cz, 0.13, 0.08, 0.08, COL.bread);
