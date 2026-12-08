@@ -27,6 +27,7 @@ const JET_MOVE = 3.2;
 const JET_BOOST = 1.9;
 const JET_BRAKE = 5; // X: slow down against the nearest body
 const ROLL_SPEED = 1.6; // Q / E in free flight, rad/s
+const MATCH_ACC = 6; // R: match velocity with the locked target, m/s^2
 const NEAR_IN = 60; // below this altitude the body stays upright
 const NEAR_OUT = 70;
 // Fuel: seconds of plain thrust. Boost burns 2.5x. Refills on the ground.
@@ -91,6 +92,9 @@ export class Player {
     this.fuel = FUEL_MAX;
     this.sinceThrust = 99;
     this.nearBody = true;
+    this.target = null; // locked body (F)
+    this.matching = false; // R held and still closing the gap
+    this.relVel = new THREE.Vector3(); // velocity relative to the target, local frame
     this.fuelMax = FUEL_MAX;
   }
 
@@ -186,7 +190,10 @@ export class Player {
       this.airTime = 0;
       this.jet = false;
     }
-    if (airborne && k.has('Space') && this.airTime > JET_DELAY && this.fuel > 0) this.jet = true;
+    const matchKey = k.has('KeyR') && this.target;
+    if (airborne && (k.has('Space') || matchKey) && this.airTime > JET_DELAY && this.fuel > 0) this.jet = true;
+    this.updateRelVel();
+    this.matching = false;
     // Refill after a pause: slowly in the air, faster standing. You cannot
     // keep thrusting forever.
     this.sinceThrust += dt;
@@ -214,6 +221,14 @@ export class Player {
       if (_thrust.lengthSq() > 0) _thrust.normalize().multiplyScalar(JET_MOVE * (running ? JET_BOOST : 1));
       if (k.has('Space')) _thrust.addScaledVector(up, JET_UP);
       if (downKey) _thrust.addScaledVector(up, -JET_DOWN);
+      // R: thrust against the velocity relative to the locked target.
+      if (matchKey) {
+        const m = this.relVel.length();
+        if (m > 0.02) {
+          _thrust.addScaledVector(this.relVel, -Math.min(MATCH_ACC, m / dt) / m);
+          this.matching = true;
+        }
+      }
       const sp = this.vel.length();
       if (k.has('KeyX') && sp > 0.01) _thrust.addScaledVector(this.vel, -Math.min(JET_BRAKE, sp / dt) / sp);
       // Fuel burns with thrust; boost burns more. Empty: no thrust at all.
@@ -385,6 +400,17 @@ export class Player {
     this.pos.addScaledVector(_diff, (min - dx) / dx);
     const into = this.vel.dot(_diff) / dx;
     if (into < 0) this.vel.addScaledVector(_diff, -into / dx);
+  }
+
+  // Velocity relative to the locked target, in this body's local frame.
+  updateRelVel() {
+    const t = this.target;
+    if (!t || t === this.body) {
+      this.relVel.copy(this.vel);
+      return;
+    }
+    this.body.toWorldDir(this.relVel.copy(this.vel)).add(this.body.velocity).sub(t.velocity);
+    this.body.toLocalDir(this.relVel);
   }
 
   // Altitude of the feet above the body's surface.

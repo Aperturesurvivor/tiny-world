@@ -13,12 +13,17 @@ export function buildAtmosphere(groundR, topR) {
     uTop: { value: topR },
     uStrength: { value: 0 },
   };
-  const mat = new THREE.ShaderMaterial({
+  // Two parts, sharing uniforms:
+  // - LIMB, drawn on the shell's far (back) faces: the glow around the edge.
+  //   Those faces lie behind the planet's edge, so the depth test hides the
+  //   glow behind mountains and trees that stick up there.
+  // - DISC, on the near (front) faces: the thin haze over the ground.
+  const make = (limb) => new THREE.ShaderMaterial({
     uniforms,
+    defines: { LIMB: limb ? 1 : 0 },
+    side: limb ? THREE.BackSide : THREE.FrontSide,
     transparent: true,
     depthWrite: false,
-    // The shell is outside the ground, so its front faces pass the depth test
-    // over the disc, while nearer things (moon, the player) still cover it.
     blending: THREE.AdditiveBlending,
     vertexShader: /* glsl */ `
       varying vec3 vW;
@@ -41,13 +46,21 @@ export function buildAtmosphere(groundR, topR) {
         float a;
         vec3 n;
         if (b < uGround) {
+          #if LIMB
+          discard;
+          #endif
           // Ray hits the planet: haze over the disc, more near the edge.
           float x = b / uGround;
-          a = 0.05 + 0.55 * pow(x, 10.0);
+          // Fade the edge haze out over the last few metres, so terrain that
+          // sticks up past the smooth ground sphere shows no seam.
+          a = 0.05 + 0.55 * pow(x, 10.0) * (1.0 - smoothstep(0.9, 1.0, x));
           // Point on the ground the ray hits, for lighting.
           float th = sqrt(max(uGround * uGround - b * b, 0.0));
           n = normalize(cameraPosition + dir * (t - th) - uCenter);
         } else {
+          #if !LIMB
+          discard;
+          #endif
           float x = (b - uGround) / (uTop - uGround); // 0 at the ground, 1 at the top
           a = 0.6 * exp(-x * 5.5) * (1.0 - smoothstep(0.7, 1.0, x));
           n = normalize(closest - uCenter);
@@ -63,7 +76,13 @@ export function buildAtmosphere(groundR, topR) {
       }
     `,
   });
-  const mesh = new THREE.Mesh(new THREE.SphereGeometry(topR, 96, 64), mat);
-  mesh.renderOrder = 5;
+  const geo = new THREE.SphereGeometry(topR, 96, 64);
+  const mesh = new THREE.Group();
+  for (const limb of [true, false]) {
+    const m = new THREE.Mesh(geo, make(limb));
+    m.renderOrder = 5;
+    m.frustumCulled = false;
+    mesh.add(m);
+  }
   return { mesh, uniforms };
 }

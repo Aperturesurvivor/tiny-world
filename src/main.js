@@ -461,7 +461,28 @@ window.addEventListener('keydown', (e) => {
   if (e.code === 'BracketRight') dayAngle += 0.15;
   if (e.code === 'KeyT') timeScale = timeScale === 0 ? 1 : 0;
   if (e.code === 'KeyV') player.thirdPerson = !player.thirdPerson;
+  if (e.code === 'KeyF') lockTarget();
 });
+
+// F: lock the body nearest the crosshair (its edge counts), or unlock.
+const _fwd = new THREE.Vector3();
+const _to = new THREE.Vector3();
+function lockTarget() {
+  _fwd.set(0, 0, -1).applyQuaternion(camera.quaternion);
+  let best = null;
+  let bestA = 0.2; // about 11 degrees outside the body's edge
+  for (const b of bodies) {
+    _to.copy(b.position).sub(camera.position);
+    const d = _to.length();
+    const edge = Math.asin(Math.min(1, b.radius / Math.max(d, b.radius)));
+    const a = Math.max(0, _fwd.angleTo(_to) - edge);
+    if (a < bestA) {
+      bestA = a;
+      best = b;
+    }
+  }
+  player.target = best && best !== player.target ? best : null;
+}
 window.addEventListener('keyup', (e) => player.keys.delete(e.code));
 window.addEventListener('blur', () => player.keys.clear());
 window.addEventListener('resize', () => {
@@ -472,6 +493,95 @@ window.addEventListener('resize', () => {
 });
 
 // --- HUD -------------------------------------------------------------------
+// Target marker: corner brackets around the locked body, its name, distance
+// to the surface and closing speed. Off screen: an arrow at the edge.
+const overlay = document.getElementById('overlay');
+const octx = overlay.getContext('2d');
+function sizeOverlay() {
+  overlay.width = window.innerWidth * devicePixelRatio;
+  overlay.height = window.innerHeight * devicePixelRatio;
+  octx.setTransform(devicePixelRatio, 0, 0, devicePixelRatio, 0, 0);
+}
+sizeOverlay();
+window.addEventListener('resize', sizeOverlay);
+const _tp = new THREE.Vector3();
+const _rel = new THREE.Vector3();
+function drawTarget() {
+  const W = window.innerWidth;
+  const H = window.innerHeight;
+  const c = octx;
+  c.clearRect(0, 0, W, H);
+  const t = player.target;
+  if (!t) return;
+  _to.copy(t.position).sub(camera.position);
+  const dist = _to.length();
+  const surf = Math.max(0, dist - t.radius);
+  // Closing speed: relative velocity (world) along the line to the target.
+  player.body.toWorldDir(_rel.copy(player.relVel));
+  const closing = _rel.dot(_to) / Math.max(dist, 1e-3);
+  _tp.copy(t.position).project(camera);
+  const behind = _tp.z > 1;
+  let x = (_tp.x * 0.5 + 0.5) * W;
+  let y = (-_tp.y * 0.5 + 0.5) * H;
+  if (behind) {
+    x = W - x;
+    y = H - y;
+  }
+  const m = 40;
+  const on = !behind && x > m && x < W - m && y > m && y < H - m;
+  c.shadowColor = 'rgba(0,0,0,0.55)';
+  c.shadowBlur = 5;
+  c.strokeStyle = player.matching ? '#8cc8ff' : 'rgba(243,239,230,0.85)';
+  c.fillStyle = c.strokeStyle;
+  c.lineWidth = 1.5;
+  if (on) {
+    // Bracket size from the body's size on screen, kept readable.
+    const ang = Math.asin(Math.min(1, t.radius / Math.max(dist, t.radius)));
+    const px = (Math.tan(ang) / Math.tan(THREE.MathUtils.degToRad(camera.fov / 2))) * (H / 2);
+    const r = THREE.MathUtils.clamp(px + 6, 14, Math.min(W, H) * 0.3);
+    const k = Math.min(10, r * 0.5);
+    c.beginPath();
+    for (const [sx, sy] of [[-1, -1], [1, -1], [1, 1], [-1, 1]]) {
+      const cx = x + sx * r;
+      const cy = y + sy * r;
+      c.moveTo(cx - sx * k, cy);
+      c.lineTo(cx, cy);
+      c.lineTo(cx, cy - sy * k);
+    }
+    c.stroke();
+    label(x, y + r + 16);
+  } else {
+    // Arrow on the edge, pointing at the target.
+    const dx = x - W / 2;
+    const dy = y - H / 2;
+    const s = Math.min((W / 2 - m) / Math.abs(dx || 1e-3), (H / 2 - m) / Math.abs(dy || 1e-3));
+    const ax = W / 2 + dx * s;
+    const ay = H / 2 + dy * s;
+    const a = Math.atan2(dy, dx);
+    c.save();
+    c.translate(ax, ay);
+    c.rotate(a);
+    c.beginPath();
+    c.moveTo(10, 0);
+    c.lineTo(-6, -7);
+    c.lineTo(-3, 0);
+    c.lineTo(-6, 7);
+    c.closePath();
+    c.fill();
+    c.restore();
+    label(ax, THREE.MathUtils.clamp(ay + (ay > H / 2 ? -22 : 24), 20, H - 20));
+  }
+  function label(lx, ly) {
+    c.font = '12px ui-sans-serif, system-ui, sans-serif';
+    c.textAlign = 'center';
+    c.textBaseline = 'middle';
+    const d = surf < 1000 ? `${Math.round(surf)} m` : `${(surf / 1000).toFixed(2)} km`;
+    const v = Math.abs(closing) < 0.05 ? 'matched' : `${closing > 0 ? 'closing' : 'opening'} ${Math.abs(closing).toFixed(1)} m/s`;
+    const text = `${t.name[0].toUpperCase()}${t.name.slice(1)} · ${d} · ${v}`;
+    const hw = c.measureText(text).width / 2 + 10;
+    c.fillText(text, THREE.MathUtils.clamp(lx, hw, W - hw), ly);
+  }
+}
 const hudFuel = document.querySelector('#fuel');
 const hudFuelBar = hudFuel.querySelector('span');
 const hudFuelText = document.querySelector('#fuelText');
@@ -634,6 +744,7 @@ function drawGauge(dt) {
 
 function updateHud(dt) {
   drawGauge(dt);
+  drawTarget();
   hudT += dt;
   if (hudT < 0.1) return;
   hudT = 0;
