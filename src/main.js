@@ -25,6 +25,7 @@ import { Editor } from './editor.js';
 import { TerrainEdit } from './terrainedit.js';
 import { setTerrainOffset, refreshTerrain } from './planet.js';
 import { refreshWater } from './water.js';
+import { loadLayout, saveLayout, resetLayout } from './layout.js';
 import { ShaderPass } from 'three/addons/postprocessing/ShaderPass.js';
 import { EffectComposer } from 'three/addons/postprocessing/EffectComposer.js';
 import { RenderPass } from 'three/addons/postprocessing/RenderPass.js';
@@ -121,7 +122,8 @@ composer.addPass(grade);
 // in place before anything reads the terrain height.
 const grid = buildGrid();
 const groundEdit = new TerrainEdit(grid);
-groundEdit.load();
+const layout = loadLayout();
+groundEdit.load(layout.ground);
 setTerrainOffset(groundEdit.offset);
 const spawnDir = findSpawn();
 const east = new THREE.Vector3();
@@ -293,11 +295,15 @@ function onGround(dir, mode, radius, target) {
   applyClearing();
 }
 function onGroundEnd() {
-  groundEdit.save();
+  saveWorld();
   grassField.rebuildNow(player.pos);
 }
 
-const editor = new Editor({ camera, canvas, grid, buildings, onChange: applyClearing, onGround, onGroundEnd });
+function saveWorld() {
+  saveLayout(buildings.list(), groundEdit.list());
+}
+const editor = new Editor({ camera, canvas, grid, buildings, onChange: applyClearing, onGround, onGroundEnd, onSave: saveWorld });
+editor.load(layout.blocks);
 homeRoot.add(editor.outline, editor.ring);
 applyClearing();
 player.spawn(spawnDir, fire.group.position);
@@ -652,6 +658,10 @@ window.__world = {
   grid,
   buildings,
   editor,
+  groundEdit,
+  // Layout as JSON (to copy into src/layout.json), or back to the repo's.
+  exportLayout: (version) => JSON.stringify({ version, blocks: buildings.list(), ground: groundEdit.list() }),
+  resetLayout,
   step,
   sunDir,
   setTime: (a) => (dayAngle = a),

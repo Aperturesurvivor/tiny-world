@@ -4,7 +4,6 @@ import * as THREE from 'three';
 // smoothly between corners, added on top of the planet's own height.
 const CELL = 0.04; // bucket size (unit sphere)
 const K = 0.034; // blend radius (unit sphere), about 1.5 grid cells
-const STORE = 'tw-ground-v1';
 
 const bkey = (x, y, z) => (x + 64) * 16384 + (y + 64) * 128 + (z + 64);
 
@@ -110,22 +109,17 @@ export class TerrainEdit {
     return ra;
   }
 
-  load() {
-    try {
-      const list = JSON.parse(localStorage.getItem(STORE) || '[]');
-      for (const [v, h] of list) {
-        if (v >= 0 && v < this.h.length) {
-          this.h[v] = h;
-          this.markHot(v);
-        }
+  load(list) {
+    for (const [v, h] of list || []) {
+      if (v >= 0 && v < this.h.length) {
+        this.h[v] = h;
+        this.markHot(v);
       }
-    } catch {}
+    }
   }
-  save() {
-    const list = [];
-    for (let v = 0; v < this.h.length; v++) if (Math.abs(this.h[v]) > 0.005) list.push([v, Math.round(this.h[v] * 100) / 100]);
-    try {
-      localStorage.setItem(STORE, JSON.stringify(list));
-    } catch {}
+  list() {
+    const out = [];
+    for (let v = 0; v < this.h.length; v++) if (Math.abs(this.h[v]) > 0.005) out.push([v, Math.round(this.h[v] * 100) / 100]);
+    return out;
   }
 }

@@ -5,10 +5,10 @@ import { LEVEL_H, WALL_COLORS } from './buildings.js';
 
 // Build mode: a camera that orbits a point on the planet, click a grid corner
 // to add a block, right-click a block to remove it.
-const STORE = 'tw-build-v1';
 
 export class Editor {
-  constructor({ camera, canvas, grid, buildings, onChange, onGround, onGroundEnd }) {
+  constructor({ camera, canvas, grid, buildings, onChange, onGround, onGroundEnd, onSave }) {
+    this.onSave = onSave;
     this.onGround = onGround;
     this.onGroundEnd = onGroundEnd;
     this.tool = 'blocks';
@@ -79,7 +79,6 @@ export class Editor {
     this.setColor(0);
     this.setTool('blocks');
 
-    this.load();
     this.bind();
   }
 
@@ -94,19 +93,12 @@ export class Editor {
     [...this.palette.children].forEach((b, j) => b.classList.toggle('on', j === i));
   }
 
-  load() {
-    try {
-      const list = JSON.parse(localStorage.getItem(STORE) || '[]');
-      this.buildings.load(list);
-    } catch {
-      this.buildings.load([]);
-    }
+  load(list) {
+    this.buildings.load(list || []);
     this.buildings.rebuild();
   }
   save() {
-    try {
-      localStorage.setItem(STORE, JSON.stringify(this.buildings.list()));
-    } catch {}
+    this.onSave?.();
   }
 
   enter(playerPos, playerForward) {
