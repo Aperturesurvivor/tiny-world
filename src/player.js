@@ -102,8 +102,41 @@ export class Player {
     this.grounded = false;
   }
 
+  // Sit on a seat: { pos (feet, body frame), face (tangent the sitter looks
+  // along), stand (where to stand up), h (seat height), drop (eye drop) }.
+  sit(seat) {
+    this.seat = seat;
+    this.vel.set(0, 0, 0);
+    this.facing.copy(seat.face);
+    this.forward.copy(seat.face);
+  }
+
+  standUp() {
+    if (!this.seat) return;
+    this.pos.copy(this.seat.stand);
+    this.seat = null;
+    this.vel.set(0, 0, 0);
+  }
+
   update(dt) {
     const body = this.body;
+    if (this.seat) {
+      // Seated: stay on the seat; any step or jump stands you up.
+      const k = this.keys;
+      if (['KeyW', 'KeyA', 'KeyS', 'KeyD', 'ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight'].some((c) => k.has(c)) || this.jumpQueued) {
+        this.jumpQueued = false;
+        this.standUp();
+      } else {
+        this.pos.copy(this.seat.pos);
+        this.vel.set(0, 0, 0);
+        this.grounded = true;
+        const radial = _radial.copy(this.pos).normalize();
+        this.alignUp(radial, dt);
+        this.forward.addScaledVector(this.up, -this.forward.dot(this.up)).normalize();
+        this.updateCamera(dt, radial, false, false);
+        return;
+      }
+    }
     const radial = _radial.copy(this.pos).normalize();
     const g = body.gravityAt(this.pos);
     this.alignUp(radial, dt);
@@ -372,7 +405,7 @@ export class Player {
     // Local camera position, then into the world through the body.
     _cam
       .copy(this.pos)
-      .addScaledVector(radial, EYE + bob - this.landDip)
+      .addScaledVector(radial, EYE + bob - this.landDip - (this.seat ? this.seat.drop : 0))
       .addScaledVector(_right, sway);
     if (this.thirdPerson) {
       // Behind and a little above the head, along the look direction.
@@ -398,6 +431,7 @@ export class Player {
       want = _diff.copy(this.vel).addScaledVector(up, -this.vel.dot(up)).normalize();
     }
     if (this.thirdPerson && tangentSpeed <= 0.6) want = this.facing;
+    if (this.seat) want = this.seat.face;
     this.facing.lerp(want, 1 - Math.exp(-(this.thirdPerson ? 9 : 30) * dt)).normalize();
     _diff.crossVectors(this.facing, up).normalize();
     _m.makeBasis(_diff, up, _look.copy(this.facing).negate());

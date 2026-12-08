@@ -163,3 +163,40 @@ body.editing #tools {
 body.ground-tool #palette {
   opacity: 0.25;
 }
+
+/* Door prompt: fades in by a door. */
+#doorprompt {
+  position: fixed;
+  left: 50%;
+  top: 62%;
+  transform: translate(-50%, 6px);
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  font: 500 15px/1 ui-sans-serif, system-ui, sans-serif;
+  color: #fff;
+  letter-spacing: 0.01em;
+  text-shadow: 0 1px 8px rgba(0, 0, 0, 0.7);
+  opacity: 0;
+  transition: opacity 0.25s ease, transform 0.25s ease;
+  pointer-events: none;
+  z-index: 4;
+}
+#doorprompt.on {
+  opacity: 0.95;
+  transform: translate(-50%, 0);
+}
+#doorprompt .key {
+  display: inline-grid;
+  place-items: center;
+  width: 24px;
+  height: 24px;
+  border: 1.5px solid rgba(255, 255, 255, 0.85);
+  border-radius: 4px;
+  font-size: 13px;
+  font-weight: 600;
+  box-shadow: 0 1px 8px rgba(0, 0, 0, 0.35);
+}
+body.editing #doorprompt {
+  opacity: 0;
+}

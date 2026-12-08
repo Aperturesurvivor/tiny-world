@@ -86,7 +86,7 @@ export class Avatar {
     this.phase = 0;
     this.swimPh = 0;
     this.pose = Object.fromEntries(POSE_KEYS.map((j) => [j, 0]));
-    this.w = { idle: 1, walk: 0, air: 0, swim: 0 };
+    this.w = { idle: 1, walk: 0, air: 0, swim: 0, sit: 0 };
     this.prevFwd = null;
     this.turn = 0;
     this.look = { t: 4, y: 0, x: 0 };
@@ -247,12 +247,16 @@ export class Avatar {
     const k = 1 - Math.exp(-9 * dt);
     const airborne = !a.grounded && !a.swimming;
     const move = smoothstep(a.s, 0.15, 1.0);
-    const target = {
-      idle: a.grounded ? 1 - move : 0,
-      walk: a.grounded ? move : 0,
-      air: airborne ? 1 : 0,
-      swim: a.swimming ? 1 : 0,
-    };
+    const sitting = a.seatH !== undefined && a.seatH !== null;
+    const target = sitting
+      ? { idle: 0, walk: 0, air: 0, swim: 0, sit: 1 }
+      : {
+          idle: a.grounded ? 1 - move : 0,
+          walk: a.grounded ? move : 0,
+          air: airborne ? 1 : 0,
+          swim: a.swimming ? 1 : 0,
+          sit: 0,
+        };
     for (const key in this.w) this.w[key] += (target[key] - this.w[key]) * k;
 
     // Stride: a full cycle (two steps) every ~3 m; short legs, quick steps.
@@ -392,6 +396,29 @@ export class Avatar {
       kneeR: -0.8 - 0.5 * Math.max(0, kick),
       ankleL: -0.4,
       ankleR: -0.4,
+    });
+
+    // --- Sitting: hips down on the seat, thighs level, shins down, hands
+    // on the knees, a slow breath and a look round.
+    if (sitting) this.seatH = a.seatH;
+    add(this.w.sit, {
+      hipsY: ((this.seatH ?? 0.47) + 0.06 - this.hipY) / (HEIGHT / 1.65) + breathe * 0.002,
+      thighL: 1.5,
+      thighR: 1.5,
+      thighZL: 0.08,
+      thighZR: 0.08,
+      kneeL: -1.45,
+      kneeR: -1.45,
+      spineX: -0.05,
+      chestX: 0.04 + breathe * 0.02,
+      neckY: this.lookY,
+      neckX: this.lookX,
+      shXL: 0.55,
+      shXR: 0.55,
+      shZL: 0.12,
+      shZR: 0.12,
+      elbL: 0.55,
+      elbR: 0.55,
     });
 
     // Landing squash.

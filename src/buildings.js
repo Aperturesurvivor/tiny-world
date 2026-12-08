@@ -37,7 +37,7 @@ const BLOOM = ['#e8475a', '#f5a3c0', '#ffd34d', '#ffffff', '#b77fe0', '#ff8a3d']
 const C = (list) => list.map((c) => new THREE.Color(c));
 // Per-house palettes (see houseStyle).
 const SHUTTER_COLS = C(['#4f7f5a', '#3e6f8f', '#6b4a32', '#8e3b2f', '#2f7a78', '#7c8a96', '#c9a94e', '#5d7a3a']);
-const DOOR_COLS = C(['#7a4a2c', '#3f6b4a', '#2f5d86', '#8e3b2f', '#2f7a78', '#2d2a28', '#b8862f', '#5c3a5e']);
+const DOOR_COLS = C(['#7a4a2c', '#3f6b4a', '#2f5d86', '#8e3b2f', '#2f7a78', '#5a4636', '#b8862f', '#5c3a5e']);
 const WOODS = new Set([WOOD, WOOD_DARK, DOOR, SOFFIT, ...SHUTTER_COLS, ...DOOR_COLS]);
 const ROOF_SET = C(['#c8582e', '#d06a3a', '#b8502c', '#a8492a', '#d9825b', '#8a4f34', '#7d8a92', '#9c5a3c']);
 const TERRACE = new THREE.Color('#c99a74');

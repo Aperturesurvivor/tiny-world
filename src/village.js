@@ -5,6 +5,7 @@ import { LEVEL_H } from './buildings.js';
 import { Fisher } from './fisher.js';
 import { Seabirds } from './seabirds.js';
 import { texturize, faceUV, SURF } from './textures.js';
+import { smallWater } from './water.js';
 import { PLAN, streetSamples, distToLine, piazzaE, inPoly, streetDist } from './townplan.js';
 
 // Village life around the houses (temperate Mediterranean), laid out by the
@@ -324,8 +325,10 @@ export class Village {
       gull: new THREE.MeshStandardMaterial({ color: COL.gull, roughness: 0.9, flatShading: true, side: THREE.DoubleSide }),
       cobble: texturize(new THREE.MeshStandardMaterial({ roughness: 0.9 }), [SURF.grain], SURF.grain, 'sett'),
       flow: new THREE.MeshStandardMaterial({ map: flowTexture(), roughness: 0.25, polygonOffset: true, polygonOffsetFactor: -3, polygonOffsetUnits: -3 }),
-      pool: new THREE.MeshStandardMaterial({ color: '#58aed6', roughness: 0.2 }),
+      pool: smallWater('pool'),
+      water: smallWater('flow'),
       stream: null,
+      falling: smallWater('stream'),
     };
     // Fountain streams: pale and see-through, same moving texture.
     this.mats.stream = new THREE.MeshStandardMaterial({
@@ -831,7 +834,7 @@ export class Village {
       const p = (o, h) => d.clone().addScaledVector(side, o / RADIUS).normalize().multiplyScalar(gr + h);
       rows.push({ wl: p(-0.12, 0.075), wr: p(0.12, 0.075), v });
       // Stone bed under the water.
-      this.flat.add(G.box, frameAt(d, side.clone().cross(d), gr - 0.04, 0.37, 0.1, 0.24), COL.stoneB);
+      this.flat.add(G.box, frameAt(d, side.clone().cross(d), gr - 0.12, 0.37, 0.1, 0.24), COL.stoneB);
       // Curb stones on both sides.
       for (const sgn of [-1, 1]) {
         const q = d.clone().addScaledVector(side, (sgn * 0.17) / RADIUS).normalize();
@@ -857,7 +860,7 @@ export class Village {
     fg.setAttribute('position', new THREE.Float32BufferAttribute(flowPos, 3));
     fg.setAttribute('normal', new THREE.Float32BufferAttribute(flowN, 3));
     fg.setAttribute('uv', new THREE.Float32BufferAttribute(flowUv, 2));
-    const fm = new THREE.Mesh(fg, this.mats.flow);
+    const fm = new THREE.Mesh(fg, this.mats.water);
     fm.receiveShadow = true;
     this.group.add(fm);
 
@@ -962,7 +965,7 @@ export class Village {
       const len = curve.getLength();
       const uv = geo.attributes.uv;
       for (let j = 0; j < uv.count; j++) uv.setXY(j, uv.getY(j), -uv.getX(j) * len * 0.8);
-      const w = new THREE.Mesh(geo, this.mats.stream);
+      const w = new THREE.Mesh(geo, this.mats.falling);
       this.group.add(w);
     };
     const fp = (a, rr, h) => at(a, rr).multiplyScalar(r + h);

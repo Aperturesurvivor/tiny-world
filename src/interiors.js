@@ -157,6 +157,7 @@ export class Interiors {
       o.geometry?.dispose();
     }
     this.lights = [];
+    this.seats = [];
     const cols = (this.body.colliders = []);
     const rnd = (n) => hash(st.seed, 701, n);
     const type = st.type;
@@ -338,6 +339,9 @@ export class Interiors {
       const [bx, bz] = at(0, 0.18);
       P.add(G.box, bx, 0.7, bz, 0.4, 0.06, 0.03, COL.wood, SURF.wood, -face);
       P.add(G.box, bx, 0.85, bz, 0.4, 0.06, 0.03, COL.wood, SURF.wood, -face);
+      // Solid, and a seat you can take (E).
+      cols.push({ kind: 'box', p: new THREE.Vector3(sx, R, sz), u: new THREE.Vector3(c, 0, s), n: new THREE.Vector3(-s, 0, c), hu: 0.21, hn: 0.21, top: R + 0.47 });
+      this.seats.push({ x: sx, z: sz, face: new THREE.Vector3(s, 0, -c), back: new THREE.Vector3(-s, 0, c) });
     };
     const bed = (x, z, alongX) => {
       const L = 2.0, Wd = 1.3;
@@ -592,26 +596,86 @@ export class Interiors {
       }
       if (this.flame) this.flame.scale.set(1, 0.9 + Math.sin(this.t * 9) * 0.12, 1);
     }
-    if (this.busy) return;
-    const k = player.keys;
-    const fwd = k.has('KeyW') || k.has('ArrowUp');
-    if (!fwd) return;
-    if (!this.inside && player.body === home) {
+    // The door you are near (outside: within 1.8 m on its landing; inside:
+    // by the room's door), its prompt, and E or walking into it to go through.
+    let near = null;
+    if (!this.busy && !this.inside && player.body === home) {
       const r = player.pos.length();
       const up = player.pos.clone().normalize();
+      let best = 1.8;
       for (const [i, dr] of buildings.doors.entries()) {
-        if (Math.abs(r - dr.r0) > 0.7) continue;
+        if (Math.abs(r - dr.r0) > 0.8) continue;
         const d = player.pos.clone().sub(dr.p.clone().addScaledVector(dr.n, 0.2));
         d.addScaledVector(up, -d.dot(up));
-        if (d.length() > 1.05) continue;
-        if (player.forward.dot(dr.n) > -0.45) continue;
-        this.go(() => this.enter(i, dr, player, buildings));
-        return;
+        const L = d.length();
+        if (L < best && d.dot(dr.n) > -0.1 && player.forward.dot(dr.n) < 0) (best = L), (near = { i, dr, L });
       }
-    } else if (this.inside && player.body === this.body) {
+    } else if (!this.busy && this.inside && player.body === this.body) {
       const p = player.pos;
-      if (p.z > this.D / 2 - 0.75 && Math.abs(p.x) < 0.7 && player.forward.z > 0.45) this.go(() => this.exit(player, home));
+      if (player.seat) near = { stand: true, L: 0 };
+      else {
+        if (p.z > this.D / 2 - 1.6 && Math.abs(p.x) < 1.0 && player.forward.z > 0) near = { exit: true, L: this.D / 2 - p.z };
+        // A chair within reach, the nearest one you look toward.
+        for (const st of this.seats) {
+          const dx = st.x - p.x, dz = st.z - p.z;
+          const L = Math.hypot(dx, dz);
+          if (L > 1.0 || (near && L >= near.L)) continue;
+          if (L > 0.3 && (player.forward.x * dx + player.forward.z * dz) / L < 0.2) continue;
+          near = { seat: st, L };
+        }
+      }
     }
+    this.showPrompt(near, buildings);
+    const k = player.keys;
+    const press = k.has('KeyE') && !this.eHeld;
+    this.eHeld = k.has('KeyE');
+    if (!near) return;
+    const fwd = k.has('KeyW') || k.has('ArrowUp');
+    if (near.stand) {
+      if (press) player.standUp();
+      return;
+    }
+    if (near.seat) {
+      if (press) {
+        const st = near.seat;
+        const at = (x, z) => new THREE.Vector3(x, R, z);
+        player.sit({
+          pos: at(st.x + st.back.x * 0.05, st.z + st.back.z * 0.05),
+          face: st.face.clone(),
+          stand: at(st.x + st.face.x * 0.6, st.z + st.face.z * 0.6),
+          h: 0.47,
+          drop: 0.42,
+        });
+      }
+      return;
+    }
+    if (near.exit) {
+      if (press || (fwd && player.pos.z > this.D / 2 - 0.75 && player.forward.z > 0.45)) this.go(() => this.exit(player, home));
+    } else if (press || (fwd && near.L < 1.05 && player.forward.dot(near.dr.n) < -0.45)) {
+      this.go(() => this.enter(near.i, near.dr, player, buildings));
+    }
+  }
+
+  // "E  Enter" by a door, faded in and out.
+  showPrompt(near, buildings) {
+    if (!this.prompt) {
+      const el = document.createElement('div');
+      el.id = 'doorprompt';
+      el.innerHTML = '<span class="key">E</span><span class="label"></span>';
+      document.body.appendChild(el);
+      this.prompt = el;
+      this.promptLabel = el.querySelector('.label');
+    }
+    let text = '';
+    if (near?.exit) text = 'Leave';
+    else if (near?.seat) text = 'Sit';
+    else if (near?.stand) text = 'Stand up';
+    else if (near) {
+      const st = buildings.styles[near.dr.cluster];
+      text = near.dr.shop && st?.shop ? `Enter the ${st.shop.name === 'books' ? 'bookshop' : st.shop.name === 'fish' ? 'fish shop' : st.shop.name === 'wine' ? 'wine shop' : st.shop.name}` : 'Enter';
+    }
+    if (text && this.promptLabel.textContent !== text) this.promptLabel.textContent = text;
+    this.prompt.classList.toggle('on', !!text);
   }
 
   go(fn) {
@@ -647,6 +711,7 @@ export class Interiors {
   }
 
   exit(player, home) {
+    player.seat = null;
     const dr = this.door;
     this.door = null;
     player.body = home;

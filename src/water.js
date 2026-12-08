@@ -32,6 +32,137 @@ export function waterRadius(dir, t) {
 
 const v3 = (v) => `vec3(${v.x.toFixed(5)}, ${v.y.toFixed(5)}, ${v.z.toFixed(5)})`;
 
+// Light and time shared by the sea and the small waters (fountain, channel),
+// so they all move and shine together.
+const SHARED = {
+  uTime: { value: 0 },
+  uSun: { value: new THREE.Vector3(0, 1, 0) },
+  uSunColor: { value: new THREE.Color(1, 1, 1) },
+  uAmbient: { value: new THREE.Color(0.3, 0.35, 0.45) },
+  uSkyColor: { value: new THREE.Color(0.6, 0.75, 0.9) },
+};
+
+// Water for small places, in the sea's style (cel colour, ripples, sun
+// glint, sky at grazing angles, foam):
+// - 'pool': a still basin (CircleGeometry uvs), foam ring at the rim;
+// - 'flow': a channel (u across, v along), foam streaks running down it;
+// - 'stream': falling water (tubes, v along), pale and quick.
+export function smallWater(mode) {
+  const M = { pool: 0, flow: 1, stream: 2 }[mode];
+  const mat = new THREE.ShaderMaterial({
+    uniforms: THREE.UniformsUtils.merge([THREE.UniformsLib.fog, { uMode: { value: M } }]),
+    fog: true,
+    transparent: true,
+    depthWrite: M === 2 ? false : true,
+    polygonOffset: true,
+    polygonOffsetFactor: -3,
+    polygonOffsetUnits: -3,
+    vertexShader: /* glsl */ `
+      varying vec2 vUv;
+      varying vec3 vWorld;
+      varying vec3 vNormal;
+      #include <fog_pars_vertex>
+      void main() {
+        vUv = uv;
+        vNormal = normalize(mat3(modelMatrix) * normal);
+        vec4 wp = modelMatrix * vec4(position, 1.0);
+        vWorld = wp.xyz;
+        vec4 mvPosition = viewMatrix * wp;
+        gl_Position = projectionMatrix * mvPosition;
+        #include <fog_vertex>
+      }
+    `,
+    fragmentShader: /* glsl */ `
+      uniform float uTime, uMode;
+      uniform vec3 uSun, uSunColor, uAmbient, uSkyColor;
+      varying vec2 vUv;
+      varying vec3 vWorld;
+      varying vec3 vNormal;
+      #include <fog_pars_fragment>
+      float hash(vec3 p) {
+        p = fract(p * 0.3183099 + 0.1);
+        p *= 17.0;
+        return fract(p.x * p.y * p.z * (p.x + p.y + p.z));
+      }
+      float vnoise(vec3 x) {
+        vec3 i = floor(x);
+        vec3 f = fract(x);
+        f = f * f * (3.0 - 2.0 * f);
+        return mix(
+          mix(mix(hash(i), hash(i + vec3(1, 0, 0)), f.x), mix(hash(i + vec3(0, 1, 0)), hash(i + vec3(1, 1, 0)), f.x), f.y),
+          mix(mix(hash(i + vec3(0, 0, 1)), hash(i + vec3(1, 0, 1)), f.x), mix(hash(i + vec3(0, 1, 1)), hash(i + vec3(1, 1, 1)), f.x), f.y),
+          f.z);
+      }
+      void main() {
+        vec3 n = normalize(vNormal);
+        if (!gl_FrontFacing) n = -n;
+        vec3 V = normalize(cameraPosition - vWorld);
+        // Ripples: finer and quicker than the sea's (small water).
+        float sp = uMode > 0.5 ? 2.0 : 1.0;
+        vec3 rq = vWorld * 3.0 + vec3(uTime * 0.5 * sp, -uTime * 0.3, uTime * 0.4 * sp);
+        float r0 = vnoise(rq);
+        vec3 rg = (vec3(vnoise(rq + vec3(0.15, 0.0, 0.0)), vnoise(rq + vec3(0.0, 0.15, 0.0)), vnoise(rq + vec3(0.0, 0.0, 0.15))) - r0) / 0.15;
+        rg -= n * dot(rg, n);
+        n = normalize(n - rg * 0.07);
+
+        vec3 col = vec3(0.1, 0.56, 0.6);
+        float foam = 0.0;
+        float alpha = 0.82;
+        if (uMode < 0.5) {
+          // Basin: a darker middle, a foam ring at the stone edge, rings
+          // spreading from where the water falls in.
+          float d = length(vUv - 0.5) * 2.0;
+          col = mix(vec3(0.03, 0.4, 0.55), col, smoothstep(0.3, 0.85, d));
+          float rimN = vnoise(vWorld * 4.0 + vec3(uTime * 0.6));
+          float aa = fwidth(d) * 1.5;
+          foam = 1.0 - smoothstep(0.9 - rimN * 0.06, 0.94 - rimN * 0.06 + aa, d);
+          foam = 1.0 - foam;
+          float ring = fract(d * 3.0 - uTime * 0.35);
+          float rw = fwidth(d * 3.0) * 1.5 + 0.03;
+          float rings = smoothstep(0.88 - rw, 0.88, ring) * (1.0 - smoothstep(0.88, 0.88 + rw, ring));
+          rings *= smoothstep(0.3, 0.55, vnoise(vWorld * 2.5 + vec3(0.0, uTime * 0.2, 0.0))) * 0.6;
+          foam = max(foam, rings * smoothstep(0.95, 0.55, d));
+        } else {
+          // Running water: streaks that run along v, broken by noise, and
+          // foam along both edges.
+          float along = vUv.y * (uMode > 1.5 ? 2.5 : 1.6) + uTime * (uMode > 1.5 ? 3.0 : 1.4);
+          float st = fract(along + vnoise(vec3(vUv.x * 6.0, along * 0.5, 0.0)) * 0.6);
+          float sw = fwidth(along) * 1.5 + 0.04;
+          float streak = smoothstep(0.86 - sw, 0.86, st) * (1.0 - smoothstep(0.9, 0.9 + sw, st));
+          streak *= smoothstep(0.5, 0.7, vnoise(vec3(vUv.x * 14.0, along * 2.0, 1.0)));
+          foam = streak * 0.7;
+          if (uMode < 1.5) {
+            float e = min(vUv.x, 1.0 - vUv.x);
+            float eN = vnoise(vec3(vUv.x * 4.0, along * 2.0, 3.0));
+            foam = max(foam, 1.0 - smoothstep(0.06 + eN * 0.05, 0.12 + eN * 0.05 + fwidth(vUv.x), e));
+          } else {
+            col = vec3(0.55, 0.82, 0.92);
+            alpha = 0.68;
+          }
+        }
+
+        float ndl = max(dot(n, uSun), 0.0);
+        float litBand = smoothstep(0.04, 0.12, ndl) * 0.55 + smoothstep(0.38, 0.48, ndl) * 0.45;
+        vec3 lit = col * (uAmbient + uSunColor * litBand);
+        vec3 H = normalize(uSun + V);
+        float spec = pow(max(dot(n, H), 0.0), 160.0);
+        spec = smoothstep(0.5, 0.56, spec) * 0.9;
+        float fres = pow(1.0 - max(dot(n, V), 0.0), 3.0);
+        lit = mix(lit, uSkyColor * (0.6 + 0.4 * litBand), smoothstep(0.42, 0.5, fres) * 0.35);
+        lit += uSunColor * spec;
+        vec3 foamCol = vec3(0.96, 0.98, 1.0) * min(uAmbient * 1.2 + uSunColor * 0.7, vec3(1.05));
+        lit = mix(lit, foamCol, foam);
+        gl_FragColor = vec4(lit, max(alpha, foam));
+        #include <tonemapping_fragment>
+        #include <colorspace_fragment>
+        #include <fog_fragment>
+      }
+    `,
+  });
+  Object.assign(mat.uniforms, SHARED);
+  return mat;
+}
+
 export function buildWater() {
   let geo = new THREE.IcosahedronGeometry(SEA_R, 110);
   geo.deleteAttribute('normal');
@@ -56,6 +187,7 @@ export function buildWater() {
       uSkyColor: { value: new THREE.Color(0.6, 0.75, 0.9) },
     },
   ]);
+  Object.assign(uniforms, SHARED);
 
   const waveGlsl = /* glsl */ `
     float wave(vec3 p) {

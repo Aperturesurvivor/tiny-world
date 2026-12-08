@@ -711,9 +711,13 @@ function step(dt) {
     landDip: player.landDip,
     pitch: player.thirdPerson ? player.pitch : 0,
     firstPerson: !player.thirdPerson && !editor.active,
+    seatH: player.seat ? player.seat.h : null,
   });
   if (player.body === home && player.altitude() < 60) grassField.update(player.pos);
   const day = updateSky(dt);
+  // Inside a room the windows light it; the sun would leak through the
+  // thin walls at the shadow edges.
+  if (interiors.inside) sun.intensity = 0;
   if (!editor.active) interiors.update(dt, { player, home, buildings, day });
   fire.update(dt);
   village.playerPos = player.body === home ? player.pos : null;
