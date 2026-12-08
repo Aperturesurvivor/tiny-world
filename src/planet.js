@@ -10,8 +10,11 @@ export const SEA = 0; // sea level, as height above RADIUS
 export function terrainHeight(d) {
   const c = fbm(d.x * 1.3 + 3.1, d.y * 1.3 - 1.7, d.z * 1.3 + 0.5, 5, 11);
   let h = c * 22 + 1.6;
-  const r = 1 - Math.abs(fbm(d.x * 3.1 + 9.2, d.y * 3.1, d.z * 3.1 - 4.4, 4, 23));
-  h += Math.max(0, c + 0.04) * r * r * r * 46;
+  // Ridged mountains, softened: fewer octaves (no fine teeth) and a rounded
+  // crease (sqrt(n^2 + e) instead of |n|), so ridges are smooth crests.
+  const rn = fbm(d.x * 3.1 + 9.2, d.y * 3.1, d.z * 3.1 - 4.4, 2, 23);
+  const r = 1 - Math.sqrt(rn * rn + 0.0025);
+  h += Math.max(0, c + 0.04) * Math.pow(Math.max(r, 0), 2.6) * 46;
   h += fbm(d.x * 14, d.y * 14, d.z * 14, 3, 37) * 0.7;
   // Sea floor drops away from the coast: gentle beaches, deep open water.
   if (h < SEA) h -= (h - SEA) * (h - SEA) * 0.22;
@@ -115,7 +118,7 @@ export function buildTerrain() {
     // Rock: layered bands that wobble with the land, warm and cool tones,
     // lighter along ridge lines.
     const band = Math.sin(h * 1.25 + patch * 5.0 + grain * 1.5) * 0.5 + 0.5;
-    const ridge = 1 - Math.abs(fbm(v.x * 3.1 + 9.2, v.y * 3.1, v.z * 3.1 - 4.4, 4, 23));
+    const ridge = 1 - Math.abs(fbm(v.x * 3.1 + 9.2, v.y * 3.1, v.z * 3.1 - 4.4, 2, 23));
     tmp.copy(ROCK).lerp(ROCK_WARM, THREE.MathUtils.smoothstep(patch, 0.45, 0.8) * 0.6);
     tmp.lerp(ROCK_DARK, THREE.MathUtils.smoothstep(band, 0.5, 0.85) * 0.75 + grain * 0.15);
     tmp.lerp(ROCK_LIGHT, THREE.MathUtils.smoothstep(ridge, 0.82, 0.97) * 0.6);
