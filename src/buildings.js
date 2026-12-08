@@ -525,6 +525,12 @@ export class Buildings {
       let s = hash(w.id, 7) + Math.max(0, drop) * 0.35 + (w.a.distanceTo(w.b) * D < 1.2 ? 9 : 0);
       // Face the street (the town plan says where the streets are).
       if (this.doorCost) s += this.doorCost(front);
+      // Stairs that would run out onto the street count against a wall.
+      if (this.streetAt && drop > 0.3) {
+        const flight = 1 + (drop / 0.19) * 0.34;
+        const gap = this.streetAt(cdir.clone().addScaledVector(tmp2, 0.5 / D).normalize()) + 0.5;
+        if (flight > gap) s += (flight - gap) * 0.6;
+      }
       if (!doorScore.has(cl) || s < doorScore.get(cl)) {
         doorScore.set(cl, s);
         doorFor.set(cl, w.id);
@@ -711,104 +717,151 @@ export class Buildings {
       const R = (n) => hash(st.seed, 311, n);
       const T = st.type;
       const hw = T === 'palazzo' ? 0.95 : T === 'fisher' ? 0.58 : T === 'townhouse' ? 0.75 : 0.68;
-      const LAND = T === 'palazzo' ? 1.15 : T === 'fisher' ? 0.85 : 0.95;
-      const RISE = T === 'palazzo' ? 0.16 : T === 'fisher' ? 0.22 : 0.19;
-      const RUN = T === 'palazzo' ? 0.4 : T === 'fisher' ? 0.3 : 0.34;
+      let LAND = T === 'palazzo' ? 1.15 : T === 'fisher' ? 0.85 : 0.95;
+      let RISE = T === 'palazzo' ? 0.16 : T === 'fisher' ? 0.22 : 0.19;
+      let RUN = T === 'palazzo' ? 0.4 : T === 'fisher' ? 0.3 : 0.34;
       const tread = T === 'terrace' ? TERRACE : T === 'fisher' ? STONE_DARK.clone().lerp(STONE, 0.6) : STONE;
       const riser = T === 'terrace' || T === 'cottage' ? wcol.clone().multiplyScalar(0.92) : tread;
       const plastered = riser !== tread;
-      const g0 = groundAt(at(cdir, r0).addScaledVector(nrm, LAND + 0.5));
-      const drop = r0 - g0;
-      const steps = [];
+      const ptAt = (x, d, r) => at(cdir, r).addScaledVector(u, x).addScaledVector(nrm, d);
+      // True if a rectangle reaches onto a street or the piazza.
+      const inWay = (x0, x1, d0, d1) => {
+        if (!this.streetAt) return false;
+        for (const [x, d] of [[x0, d1], [x1, d1], [(x0 + x1) / 2, d1], [x0, d0], [x1, d0]])
+          if (this.streetAt(ptAt(x, d, r0).normalize()) < 0.05) return true;
+        return false;
+      };
+      // Lay out a flight: side 0 runs straight out, ±1 runs along the wall.
+      const plan = (side) => {
+        const g0 = groundAt(ptAt(0, LAND + 0.5, r0));
+        const drop = r0 - g0;
+        const steps = [];
+        if (drop < 0.12) return { steps, drop, ok: !inWay(-hw, hw, 0, LAND) };
+        const n = Math.min(30, Math.ceil(drop / RISE - 0.3));
+        let ok = !inWay(-hw, hw, 0, LAND);
+        for (let k = 1; k <= n; k++) {
+          const top = r0 - k * RISE;
+          const jx = T === 'fisher' && !side ? (R(k) - 0.5) * 0.12 : 0;
+          const nw = T === 'fisher' && !side ? (R(k + 40) - 0.5) * 0.1 : 0;
+          let x0, x1, d0, d1;
+          if (side) {
+            x0 = side > 0 ? hw + (k - 1) * RUN : -hw - k * RUN;
+            x1 = x0 + RUN;
+            d0 = 0;
+            d1 = LAND - 0.05;
+          } else {
+            x0 = -hw + jx - nw;
+            x1 = hw + jx + nw;
+            d0 = LAND + (k - 1) * RUN;
+            d1 = d0 + RUN;
+          }
+          const gr = groundAt(ptAt((x0 + x1) / 2, (d0 + d1) / 2, top));
+          if (top < gr - 0.05) break;
+          if (inWay(x0, x1, d0, d1)) ok = false;
+          steps.push({ x0, x1, d0, d1, top, gr });
+          if (top - gr < RISE) break;
+        }
+        // A side flight must fit along this house's own facade.
+        if (side && steps.length) {
+          const need = hw + steps.length * RUN + 0.1;
+          if ((side > 0 ? room[1] : room[0]) < need) ok = false;
+        }
+        return { steps, drop, ok };
+      };
+      // Straight out if it keeps clear of the street (cottages prefer to
+      // turn along the wall); else along the wall on a side with room; else
+      // a shallower landing and steeper, shorter steps.
+      const sides = R(5) < 0.5 ? [1, -1] : [-1, 1];
+      const order = T === 'cottage' ? [...sides, 0] : [0, ...sides];
+      let side = 0, pl = null;
+      for (const sd of order) {
+        const p = plan(sd);
+        if (sd && p.steps.length === 0) continue;
+        if (p.ok) {
+          side = sd;
+          pl = p;
+          break;
+        }
+      }
+      if (!pl) {
+        // The wall stands at the street edge: a shallow doorstep, and any
+        // flight turned along the wall (or, failing that, steep and short).
+        LAND = 0.5;
+        RISE = 0.24;
+        RUN = 0.28;
+        for (const sd of sides) {
+          const p = plan(sd);
+          if (p.ok && p.steps.length) {
+            side = sd;
+            pl = p;
+            break;
+          }
+        }
+        if (!pl) {
+          side = 0;
+          pl = plan(0);
+        }
+      }
+      const { steps, drop } = pl;
       // Landing.
       S.surf = plastered ? SURF.plaster : null;
       box(-hw, hw, 0, LAND, cdir, r0, riser, tread.clone().multiplyScalar(1.06));
       S.surf = null;
       slab(-hw - 0.03, hw + 0.03, LAND - 0.3, LAND + 0.04, cdir, r0, 0.04, tread);
-      if (drop < 0.12) return { out: LAND, foot: [0, LAND] };
-      // Cottages turn the flight along the wall when the facade has room.
-      const n = Math.min(30, Math.ceil(drop / RISE - 0.3));
-      const sideRun = n * RUN + 0.2;
-      const side = T === 'cottage' && drop > 0.35 ? (room[1] - hw > sideRun ? 1 : room[0] - hw > sideRun ? -1 : 0) : 0;
-      let end = LAND, foot = [0, LAND];
-      for (let k = 1; k <= n; k++) {
-        const top = r0 - k * RISE;
-        // Fisher steps wander a little.
-        const jx = T === 'fisher' ? (R(k) - 0.5) * 0.12 : 0;
-        const nw = T === 'fisher' ? (R(k + 40) - 0.5) * 0.1 : 0;
-        let x0, x1, d0, d1;
-        if (side) {
-          x0 = side > 0 ? hw + (k - 1) * RUN : -hw - k * RUN;
-          x1 = x0 + RUN;
-          d0 = 0;
-          d1 = LAND - 0.05;
-        } else {
-          x0 = -hw + jx - nw;
-          x1 = hw + jx + nw;
-          d0 = LAND + (k - 1) * RUN;
-          d1 = d0 + RUN;
-        }
-        const gr = groundAt(at(cdir, top).addScaledVector(u, (x0 + x1) / 2).addScaledVector(nrm, (d0 + d1) / 2));
-        if (top < gr - 0.05) break;
-        const tc = T === 'fisher' ? tread.clone().multiplyScalar(0.92 + R(k + 80) * 0.16) : tread;
+      if (!steps.length) return { out: LAND, foot: [0, LAND] };
+      for (const [k, sp] of steps.entries()) {
+        const tc = T === 'fisher' ? tread.clone().multiplyScalar(0.92 + R(k + 81) * 0.16) : tread;
         S.surf = plastered ? SURF.plaster : null;
-        box(x0, x1, d0, d1, cdir, top, plastered ? riser : tc, tc.clone().multiplyScalar(1.06));
+        box(sp.x0, sp.x1, sp.d0, sp.d1, cdir, sp.top, plastered ? riser : tc, tc.clone().multiplyScalar(1.06));
         S.surf = null;
-        // A stone tread with a nosing on the open edge.
-        if (side) slab(side > 0 ? x0 : x0 - 0.03, side > 0 ? x1 + 0.03 : x1, d0, d1 + 0.04, cdir, top, 0.04, tc);
-        else slab(x0 - 0.02, x1 + 0.02, d0 - 0.02, d1 + 0.04, cdir, top, 0.04, tc);
-        steps.push({ x0, x1, d0, d1, top, gr });
-        end = side ? LAND : d1;
-        foot = side ? [side > 0 ? x1 + 0.3 : x0 - 0.3, LAND * 0.5] : [0, d1];
-        if (top - gr < RISE) break;
+        // A stone tread with a nosing on the open edges.
+        if (side) slab(side > 0 ? sp.x0 : sp.x0 - 0.03, side > 0 ? sp.x1 + 0.03 : sp.x1, sp.d0, sp.d1 + 0.04, cdir, sp.top, 0.04, tc);
+        else slab(sp.x0 - 0.02, sp.x1 + 0.02, sp.d0 - 0.02, sp.d1 + 0.04, cdir, sp.top, 0.04, tc);
       }
-      if (!steps.length) return { out: LAND, foot };
       const last = steps[steps.length - 1];
-      if (T === 'palazzo' && drop > 0.45) {
-        // Stone cheek walls with a coping, stepping down with the flight.
-        for (const sx of [-1, 1]) {
-          const x0 = sx < 0 ? -hw - 0.24 : hw, x1 = sx < 0 ? -hw : hw + 0.24;
-          box(x0, x1, 0, LAND, cdir, r0 + 0.45, STONE);
-          slab(x0 - 0.03, x1 + 0.03, -0.0, LAND + 0.03, cdir, r0 + 0.45, 0.07, STONE.clone().multiplyScalar(1.08));
-          for (const sp of steps) {
-            box(x0, x1, sp.d0, sp.d1, cdir, sp.top + 0.45, STONE);
-            slab(x0 - 0.03, x1 + 0.03, sp.d0, sp.d1 + 0.03, cdir, sp.top + 0.45, 0.07, STONE.clone().multiplyScalar(1.08));
-          }
-        }
-        // Ball finials at the foot.
-        for (const sx of [-1, 1]) gem(out.detail, at(cdir, last.top + 0.68).addScaledVector(u, sx * (hw + 0.12)).addScaledVector(nrm, last.d1 - 0.12), 0.11, STONE);
-      } else if ((T === 'townhouse' || T === 'terrace' || T === 'fisher') && drop > 0.4) {
-        // Iron rails: posts on each step, a sloping hand rail.
-        const H = 0.85;
-        for (const sx of T === 'fisher' ? [R(90) < 0.5 ? -1 : 1] : [-1, 1]) {
-          const x = sx * (hw - 0.06);
-          const pts = [{ d: LAND * 0.5, r: r0 }, { d: LAND - 0.1, r: r0 }, ...steps.map((sp) => ({ d: (sp.d0 + sp.d1) / 2, r: sp.top }))];
-          for (const q of pts) post(x, q.d, cdir, q.r, H, 0.018, IRON);
-          for (let j = 0; j + 1 < pts.length; j++) {
-            const a = at(cdir, pts[j].r + H).addScaledVector(u, x).addScaledVector(nrm, pts[j].d);
-            const b = at(cdir, pts[j + 1].r + H).addScaledVector(u, x).addScaledVector(nrm, pts[j + 1].d);
-            bar(a, b, 0.025, IRON);
-          }
-        }
-      } else if (T === 'cottage' && drop > 0.35) {
-        // A low plastered parapet on the open side, capped with stone.
-        const wallOf = (x0, x1, d0, d1, r) => {
-          S.surf = SURF.plaster;
-          box(x0, x1, d0, d1, cdir, r, riser);
-          S.surf = null;
-          slab(x0 - 0.02, x1 + 0.02, d0 - 0.02, d1 + 0.02, cdir, r, 0.05, STONE);
-        };
+      const end = side ? LAND : last.d1;
+      const foot = side ? [side > 0 ? last.x1 + 0.3 : last.x0 - 0.3, LAND * 0.5] : [0, last.d1];
+      // Guards: palazzo stone walls, cottage plastered walls, iron rails.
+      const guard = T === 'palazzo' ? 'stone' : T === 'cottage' ? 'plaster' : 'rail';
+      if (drop < 0.35) return { out: end, foot };
+      const wallOf = (x0, x1, d0, d1, r, h) => {
+        S.surf = guard === 'plaster' ? SURF.plaster : SURF.stone;
+        box(x0, x1, d0, d1, cdir, r + h, guard === 'plaster' ? riser : STONE);
+        S.surf = null;
+        slab(x0 - 0.03, x1 + 0.03, d0 - 0.02, d1 + 0.03, cdir, r + h, 0.06, STONE.clone().multiplyScalar(1.06));
+      };
+      const H = guard === 'stone' ? 0.45 : 0.42;
+      if (guard === 'rail') {
+        // Posts on every step and a sloping hand rail along each open side.
+        const RH = 0.85;
+        const lines = [];
         if (side) {
-          wallOf(-hw, hw, LAND - 0.05, LAND + 0.15, r0 + 0.5);
-          wallOf(side > 0 ? -hw - 0.2 : hw, side > 0 ? -hw : hw + 0.2, 0, LAND + 0.15, r0 + 0.5);
-          for (const sp of steps) wallOf(sp.x0, sp.x1, LAND - 0.05, LAND + 0.15, sp.top + 0.5);
+          const xs = [{ x: -side * (hw - 0.06), d: LAND * 0.5, r: r0 }];
+          lines.push([{ x: side * (hw - 0.3), d: LAND - 0.06, r: r0 }, ...steps.map((sp) => ({ x: (sp.x0 + sp.x1) / 2, d: LAND - 0.11, r: sp.top }))]);
+          void xs;
         } else {
-          for (const sx of [-1, 1]) {
-            const x0 = sx < 0 ? -hw - 0.18 : hw, x1 = sx < 0 ? -hw : hw + 0.18;
-            wallOf(x0, x1, 0, LAND, r0 + 0.4);
-            for (const sp of steps) wallOf(x0, x1, sp.d0, sp.d1, sp.top + 0.4);
+          for (const sx of T === 'fisher' ? [R(90) < 0.5 ? -1 : 1] : [-1, 1]) {
+            const x = sx * (hw - 0.06);
+            lines.push([{ x, d: LAND * 0.5, r: r0 }, { x, d: LAND - 0.1, r: r0 }, ...steps.map((sp) => ({ x, d: (sp.d0 + sp.d1) / 2, r: sp.top }))]);
           }
         }
+        for (const pts of lines) {
+          for (const q of pts) post(q.x, q.d, cdir, q.r, RH, 0.018, IRON);
+          for (let j = 0; j + 1 < pts.length; j++) bar(ptAt(pts[j].x, pts[j].d, pts[j].r + RH), ptAt(pts[j + 1].x, pts[j + 1].d, pts[j + 1].r + RH), 0.025, IRON);
+        }
+      } else if (side) {
+        // Low wall across the landing front, at its far end and along the flight.
+        wallOf(-hw, hw, LAND - 0.05, LAND + 0.15, r0, H);
+        wallOf(side > 0 ? -hw - 0.2 : hw, side > 0 ? -hw : hw + 0.2, 0, LAND + 0.15, r0, H);
+        for (const sp of steps) wallOf(sp.x0, sp.x1, LAND - 0.05, LAND + 0.15, sp.top, H);
+      } else {
+        const tw = guard === 'stone' ? 0.24 : 0.18;
+        for (const sx of [-1, 1]) {
+          const x0 = sx < 0 ? -hw - tw : hw, x1 = sx < 0 ? -hw : hw + tw;
+          wallOf(x0, x1, 0, LAND, r0, H);
+          for (const sp of steps) wallOf(x0, x1, sp.d0, sp.d1, sp.top, H);
+        }
+        if (guard === 'stone') for (const sx of [-1, 1]) gem(out.detail, ptAt(sx * (hw + 0.12), last.d1 - 0.12, last.top + H + 0.2), 0.11, STONE);
       }
       return { out: end, foot };
     };

@@ -158,6 +158,12 @@ const buildings = new Buildings(grid);
 const local = makeLocal(spawnDir, east, north, RADIUS);
 // Towers in the plan get a belfry (village.js) instead of a roof.
 buildings.openTop = new Set(PLAN.landmarks.filter((l) => l.kind === 'tower').map((l) => grid.find(local.dir(l.c[0], l.c[1]))));
+// Distance (m) from a point to the nearest street or the piazza (0 on it),
+// so door stairs keep off the paving.
+buildings.streetAt = (d) => {
+  const [x, y] = local.loc(d);
+  return streetDist(x, y);
+};
 buildings.doorCost = (front) => {
   const [x, y] = local.loc(front);
   return Math.min(6, streetDist(x, y)) * 0.8;
