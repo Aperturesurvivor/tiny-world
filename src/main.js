@@ -125,7 +125,10 @@ composer.addPass(grade);
 // in place before anything reads the terrain height.
 const grid = buildGrid();
 const groundEdit = new TerrainEdit(grid);
-const layout = loadLayout();
+// Public build (`npm run build:public`): walk only, no build mode, and
+// always the repo's layout.
+const PUBLIC = import.meta.env.MODE === 'public';
+const layout = loadLayout(PUBLIC);
 groundEdit.load(layout.ground);
 setTerrainOffset(groundEdit.offset);
 const spawnDir = findSpawn();
@@ -352,6 +355,13 @@ function saveWorld() {
 }
 const editor = new Editor({ camera, canvas, grid, buildings, onChange: onBlocksChange, onGround, onGroundEnd, onSave: saveWorld });
 editor.load(layout.blocks);
+if (PUBLIC) {
+  editor.toolbar.remove();
+  editor.palette.remove();
+  document.querySelector('#buildhint')?.remove();
+  const hint = document.querySelector('#hint');
+  if (hint) hint.textContent = hint.textContent.replace(/ · B build$/, '');
+}
 village = new Village({ grid, buildings, fireDir, sunDir: buildings.sunDir, terrain, local });
 homeRoot.add(village.group);
 village.rebuild();
@@ -620,6 +630,7 @@ document.addEventListener('mousemove', (e) => {
   if (document.pointerLockElement === canvas) player.look(e.movementX, e.movementY);
 });
 function toggleBuild() {
+  if (PUBLIC) return;
   if (editor.active) {
     editor.exit();
     player.keys.clear();

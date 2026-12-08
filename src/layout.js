@@ -5,7 +5,8 @@ import layoutFile from './layout.json';
 // repo's layout gets a newer version.
 const KEY = 'tw-layout';
 
-export function loadLayout() {
+export function loadLayout(repoOnly = false) {
+  if (repoOnly) return layoutFile;
   try {
     const local = JSON.parse(localStorage.getItem(KEY) || 'null');
     if (local && local.version >= layoutFile.version) return local;
