@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import './cel.js';
 import {
   RADIUS,
   SEA,
@@ -107,7 +108,7 @@ const grade = new ShaderPass({
     void main() {
       vec4 c = texture2D(tDiffuse, vUv);
       float l = dot(c.rgb, vec3(0.2126, 0.7152, 0.0722));
-      c.rgb = mix(vec3(l), c.rgb, 1.1);
+      c.rgb = mix(vec3(l), c.rgb, 1.2);
       c.rgb += vec3(-0.008, 0.0, 0.014) * (1.0 - smoothstep(0.0, 0.45, l));
       vec2 d = vUv - 0.5;
       c.rgb *= 1.0 - uVignette * smoothstep(0.25, 0.85, dot(d, d) * 2.2);
@@ -211,13 +212,13 @@ sc.bottom = -42;
 sc.near = 1;
 sc.far = 320;
 sun.shadow.bias = -0.0004;
-sun.shadow.normalBias = 0.12; // curved house walls need more (no acne stripes)
+sun.shadow.normalBias = 0.05;
 scene.add(sun, sun.target);
 
 const hemi = new THREE.HemisphereLight(0xaaccff, 0x332a20, 1.0);
 scene.add(hemi);
 
-// Lights for far bodies (and the far giant): plain sunlight plus a little fill.
+// Lights for far bodies: plain sunlight plus a little fill.
 const farSun = new THREE.DirectionalLight(0xfff4e6, 3.0);
 farSun.layers.set(FAR);
 const farFill = new THREE.AmbientLight(0x8a96b0, 0.45);
@@ -375,8 +376,6 @@ function updateSky(dt) {
   celestial.group.quaternion.copy(celestialQ);
   // Stars only once the sun is down (day < ~0.4), full at night.
   celestial.starMat.opacity = 1 - THREE.MathUtils.smoothstep(day, 0.05, 0.4) * 0.97 * atm;
-  // Daytime atmosphere washes out the giant.
-  for (const mat of celestial.hazed) mat.opacity = 1 - day * 0.45 * atm;
 
   // Fog follows the horizon colour.
   const fog = scene.fog.color;
@@ -641,7 +640,6 @@ function step(dt) {
   updateSky(dt);
   fire.update(dt);
   clouds.group.rotateOnAxis(axis, dt * 0.004);
-  celestial.giant.rotation.y += dt * 0.004;
   composer.render();
 }
 frame();

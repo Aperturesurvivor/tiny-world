@@ -137,7 +137,7 @@ export function buildSky() {
   return { mesh, uniforms };
 }
 
-// Stars and a far ringed giant on one rotating celestial sphere. (The moon is a real body: moon.js.)
+// Stars on a rotating celestial sphere (the moon is painted by the sky shader).
 export function buildCelestial() {
   const group = new THREE.Group();
   const rand = mulberry32(42);
@@ -172,91 +172,6 @@ export function buildCelestial() {
   stars.frustumCulled = false;
   group.add(stars);
 
-  // Ringed giant
-  const giant = new THREE.Group();
-  const bands = bandTexture();
-  const giantMat = new THREE.MeshStandardMaterial({
-    map: bands,
-    emissiveMap: bands,
-    emissive: '#ffffff',
-    emissiveIntensity: 0.22,
-    roughness: 1,
-    fog: false,
-    transparent: true,
-  });
-  const body = new THREE.Mesh(new THREE.SphereGeometry(320, 64, 48), giantMat);
-  giant.add(body);
-  const ringGeo = new THREE.RingGeometry(420, 640, 128, 1);
-  const ringTex = ringTexture();
-  const ringMat = new THREE.MeshStandardMaterial({
-    map: ringTex,
-    emissiveMap: ringTex,
-    emissive: '#ffffff',
-    emissiveIntensity: 0.35,
-    side: THREE.DoubleSide,
-    transparent: true,
-    roughness: 1,
-    fog: false,
-    depthWrite: false,
-  });
-  fixRingUVs(ringGeo, 420, 640);
-  const ring = new THREE.Mesh(ringGeo, ringMat);
-  ring.rotation.x = Math.PI / 2;
-  giant.add(ring);
-  giant.rotation.set(0.35, 0.2, 0.42);
-  giant.position.set(1500, 900, -2600);
-  group.add(giant);
-
-  return { group, stars, starMat, giant, hazed: [giantMat, ringMat] };
+  return { group, stars, starMat };
 }
 
-function bandTexture() {
-  const cvs = document.createElement('canvas');
-  cvs.width = 64;
-  cvs.height = 512;
-  const ctx = cvs.getContext('2d');
-  const rand = mulberry32(5);
-  const palette = ['#e9e1cf', '#cfd9d2', '#b9cdca', '#e3d3b4', '#a9c0c4', '#f1ebde'];
-  ctx.fillStyle = palette[0];
-  ctx.fillRect(0, 0, 64, 512);
-  ctx.filter = 'blur(5px)';
-  let y = 0;
-  while (y < 512) {
-    const h = 8 + rand() * 46;
-    ctx.fillStyle = palette[Math.floor(rand() * palette.length)];
-    ctx.globalAlpha = 0.45 + rand() * 0.4;
-    ctx.fillRect(-10, y, 84, h);
-    y += h;
-  }
-  ctx.filter = 'none';
-  const tex = new THREE.CanvasTexture(cvs);
-  tex.colorSpace = THREE.SRGBColorSpace;
-  return tex;
-}
-
-function ringTexture() {
-  const cvs = document.createElement('canvas');
-  cvs.width = 512;
-  cvs.height = 4;
-  const ctx = cvs.getContext('2d');
-  const rand = mulberry32(9);
-  for (let x = 0; x < 512; x++) {
-    const a = (0.15 + rand() * 0.55) * Math.sin((x / 512) * Math.PI);
-    const g = 200 + Math.floor(rand() * 40);
-    ctx.fillStyle = `rgba(${g},${g - 10},${g - 30},${a})`;
-    ctx.fillRect(x, 0, 1, 4);
-  }
-  const tex = new THREE.CanvasTexture(cvs);
-  tex.colorSpace = THREE.SRGBColorSpace;
-  return tex;
-}
-
-function fixRingUVs(geo, inner, outer) {
-  const pos = geo.attributes.position;
-  const uv = geo.attributes.uv;
-  const v = new THREE.Vector3();
-  for (let i = 0; i < pos.count; i++) {
-    v.fromBufferAttribute(pos, i);
-    uv.setXY(i, (v.length() - inner) / (outer - inner), 0.5);
-  }
-}

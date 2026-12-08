@@ -31,30 +31,13 @@ const STONE = new THREE.Color('#a39a88');
 const STONE_DARK = new THREE.Color('#6f675a');
 const TRIM = new THREE.Color('#f3eee4');
 const DOOR = new THREE.Color('#7a4a2c');
+const SOFFIT = new THREE.Color('#5c4232');
 
 const key = (v, L) => v * 64 + L;
 function hash(a, b = 0, c = 0) {
   let h = (a * 374761393 + b * 668265263 + c * 2147483647) | 0;
   h = Math.imul(h ^ (h >>> 13), 1274126177);
   return ((h ^ (h >>> 16)) >>> 0) / 4294967296;
-}
-
-function toonRamp() {
-  const n = 64;
-  const data = new Uint8Array(n * 4);
-  const ss = (a, b, x) => {
-    const t = Math.min(1, Math.max(0, (x - a) / (b - a)));
-    return t * t * (3 - 2 * t);
-  };
-  for (let i = 0; i < n; i++) {
-    const x = i / (n - 1);
-    const v = 0.46 + 0.3 * ss(0.22, 0.3, x) + 0.24 * ss(0.55, 0.63, x);
-    data.set([v * 255, v * 255, v * 255, 255], i * 4);
-  }
-  const t = new THREE.DataTexture(data, n, 1);
-  t.minFilter = t.magFilter = THREE.LinearFilter;
-  t.needsUpdate = true;
-  return t;
 }
 
 export class Buildings {
@@ -65,10 +48,13 @@ export class Buildings {
     this.colliders = [];
 
     // Cel lighting: a few soft-edged bands of light instead of a smooth fade.
-    const ramp = toonRamp();
-    const wallMat = new THREE.MeshToonMaterial({ vertexColors: true, gradientMap: ramp });
-    const flatMat = new THREE.MeshToonMaterial({ vertexColors: true, gradientMap: ramp });
-    const roofMat = new THREE.MeshToonMaterial({ vertexColors: true, gradientMap: ramp, side: THREE.DoubleSide });
+    // (The bands come from the world-wide cel lighting in cel.js.)
+    const wallMat = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.9 });
+    const flatMat = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.9, flatShading: true });
+    // Roofs are closed slabs (top, edge, underside), so front faces only;
+    // both sides cast shadows so the top shades the underside.
+    const roofMat = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.85, flatShading: true });
+    roofMat.shadowSide = THREE.DoubleSide;
     // Closed curved walls: cast shadows from back faces (no stripes).
     wallMat.shadowSide = THREE.BackSide;
     this.sunDir = { value: new THREE.Vector3(0, 1, 0) };
@@ -698,9 +684,11 @@ export class Buildings {
         const rc = roofCol.clone().multiplyScalar(shade);
         tri(out.roof, V, A, C, rc, { v, L, add: [v, L + 1] });
         tri(out.roof, V, C, B, rc, { v, L, add: [v, L + 1] });
-        // Thick roof edge along the eaves.
+        // Thick roof edge along the eaves, and a darker underside.
         const edgeCol = roofCol.clone().multiplyScalar(0.62);
         const down = (x) => x.clone().addScaledVector(cur.up, -FASCIA);
+        tri(out.roof, down(V), down(C), down(A), SOFFIT, { v, L, add: [v, L + 1] });
+        tri(out.roof, down(V), down(B), down(C), SOFFIT, { v, L, add: [v, L + 1] });
         const lowA = !highA, lowB = !highB, lowC = !highC;
         if (lowA && lowC) quad(out.roof, C, A, down(A), down(C), edgeCol, { v, L, add: [v, L + 1] });
         if (lowC && lowB) quad(out.roof, B, C, down(C), down(B), edgeCol, { v, L, add: [v, L + 1] });

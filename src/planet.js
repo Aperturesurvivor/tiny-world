@@ -314,8 +314,8 @@ export function buildScatter(seed = 7, clearDir = null, clearMeters = 7) {
   const roundTrunks = new THREE.InstancedMesh(
     new THREE.CylinderGeometry(0.13, 0.22, 2.6, 6).translate(0, 1.3, 0), trunkMat, roundCount);
   const roundCrowns = new THREE.InstancedMesh(
-    blobGeometry([[0, 3.3, 0, 1.35], [0.75, 2.9, 0.3, 0.95], [-0.7, 3.0, -0.35, 1.0], [0.1, 4.05, -0.1, 0.9]], 5, true),
-    addWind(new THREE.MeshStandardMaterial({ color: '#ffffff', vertexColors: true, roughness: 0.9, flatShading: true }), { amp: 0.1, height: 4.5 }),
+    blobGeometry([[0, 3.3, 0, 1.35], [0.75, 2.9, 0.3, 0.95], [-0.7, 3.0, -0.35, 1.0], [0.1, 4.05, -0.1, 0.9]], 5, true, 2),
+    addWind(new THREE.MeshStandardMaterial({ color: '#ffffff', vertexColors: true, roughness: 0.9 }), { amp: 0.1, height: 4.5 }),
     roundCount);
   const crownColor = new THREE.Color();
   let pines = 0;
@@ -363,7 +363,7 @@ export function buildScatter(seed = 7, clearDir = null, clearMeters = 7) {
   const bushCount = 1400;
   const bushes = new THREE.InstancedMesh(
     blobGeometry([[0, 0.45, 0, 0.6], [0.45, 0.35, 0.15, 0.45], [-0.4, 0.38, -0.2, 0.5]], 9),
-    addWind(new THREE.MeshStandardMaterial({ color: '#ffffff', roughness: 0.95, flatShading: true }), { amp: 0.04, height: 1, base: [0.0, 0.55] }),
+    addWind(new THREE.MeshStandardMaterial({ color: '#ffffff', roughness: 0.95 }), { amp: 0.04, height: 1, base: [0.0, 0.55] }),
     bushCount);
   placed = 0;
   for (let tries = 0; placed < bushCount && tries < 40000; tries++) {
@@ -517,15 +517,19 @@ export function buildScatter(seed = 7, clearDir = null, clearMeters = 7) {
   return { group, colliders };
 }
 
-function blobGeometry(blobs, seed, shade = false) {
+function blobGeometry(blobs, seed, shade = false, detail = 1) {
   const rand = mulberry32(seed);
   const parts = blobs.map(([x, y, z, r]) => {
-    const g = new THREE.IcosahedronGeometry(r, 1);
+    const g = new THREE.IcosahedronGeometry(r, detail);
     const p = g.attributes.position;
+    const n = g.attributes.normal;
     const v = new THREE.Vector3();
     for (let i = 0; i < p.count; i++) {
       v.fromBufferAttribute(p, i);
       p.setXYZ(i, v.x, v.y * 0.85, v.z);
+      // Smooth puffy normals (for a squashed sphere).
+      v.set(v.x, v.y / 0.85, v.z).normalize();
+      n.setXYZ(i, v.x, v.y, v.z);
     }
     return g.translate(x, y, z);
   });
@@ -598,19 +602,23 @@ function mergeCones() {
 function mergeGeometriesSimple(geos) {
   const nonIndexed = geos.map((g) => (g.index ? g.toNonIndexed() : g));
   const withColor = nonIndexed.every((g) => g.attributes.color);
+  const withNormal = nonIndexed.every((g) => g.attributes.normal);
   let total = 0;
   for (const g of nonIndexed) total += g.attributes.position.count;
   const pos = new Float32Array(total * 3);
   const col = withColor ? new Float32Array(total * 3) : null;
+  const nrm = withNormal ? new Float32Array(total * 3) : null;
   let o = 0;
   for (const g of nonIndexed) {
     pos.set(g.attributes.position.array, o);
     if (col) col.set(g.attributes.color.array, o);
+    if (nrm) nrm.set(g.attributes.normal.array, o);
     o += g.attributes.position.array.length;
   }
   const out = new THREE.BufferGeometry();
   out.setAttribute('position', new THREE.BufferAttribute(pos, 3));
   if (col) out.setAttribute('color', new THREE.BufferAttribute(col, 3));
+  if (nrm) out.setAttribute('normal', new THREE.BufferAttribute(nrm, 3));
   return out;
 }
 
