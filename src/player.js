@@ -327,13 +327,16 @@ export class Player {
 
   // Turn the view's "up" toward the body's radial up as one rotation, applied to
   // the look direction too, so the view never spins or flips. Snappy on the
-  // ground, gentle high up (space feels free), faster as you come in to land.
+  // ground, easing in below ~50 m as you come in to land, off higher up.
   alignUp(radial, dt) {
     const angle = this.up.angleTo(radial);
     if (angle < 1e-5) return;
     const alt = this.grounded ? 0 : this.altitude();
-    const rate = this.grounded ? 20 : THREE.MathUtils.lerp(6, 0.3, THREE.MathUtils.smoothstep(alt, 4, 70));
-    const step = Math.min(angle, Math.max(angle * (1 - Math.exp(-rate * dt)), 0.05 * dt));
+    // Above ~50 m nothing turns you: full camera control in space.
+    const near = 1 - THREE.MathUtils.smoothstep(alt, 6, 50);
+    if (near <= 0) return;
+    const rate = this.grounded ? 20 : 6 * near;
+    const step = Math.min(angle, Math.max(angle * (1 - Math.exp(-rate * dt)), 0.05 * dt * near));
     _axis.crossVectors(this.up, radial);
     if (_axis.lengthSq() < 1e-10) _axis.crossVectors(this.up, this.forward); // exactly upside down
     _qa.setFromAxisAngle(_axis.normalize(), step);

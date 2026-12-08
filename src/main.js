@@ -64,6 +64,27 @@ function setLayer(obj, layer) {
   obj.traverse((o) => o.layers.set(layer));
 }
 const bloom = new UnrealBloomPass(new THREE.Vector2(window.innerWidth, window.innerHeight), 0.5, 0.55, 1.35);
+// Clean invalid pixels (NaN/Inf) before bloom: bloom would spread one bad
+// pixel into a flashing black square.
+composer.addPass(
+  new ShaderPass({
+    uniforms: { tDiffuse: { value: null } },
+    vertexShader: /* glsl */ `
+      varying vec2 vUv;
+      void main() { vUv = uv; gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0); }
+    `,
+    fragmentShader: /* glsl */ `
+      uniform sampler2D tDiffuse;
+      varying vec2 vUv;
+      void main() {
+        vec4 c = texture2D(tDiffuse, vUv);
+        bvec4 bad = bvec4(c.r != c.r || c.r > 1e4, c.g != c.g || c.g > 1e4, c.b != c.b || c.b > 1e4, c.a != c.a);
+        if (any(bad)) c = vec4(0.0, 0.0, 0.0, 1.0);
+        gl_FragColor = min(c, vec4(64.0));
+      }
+    `,
+  }),
+);
 composer.addPass(bloom);
 composer.addPass(new OutputPass());
 // Gentle grade: a touch more saturation, cool shadows, soft vignette.
@@ -115,7 +136,7 @@ homeRoot.add(grassField.group);
 
 const clouds = buildClouds();
 homeRoot.add(clouds.group);
-const atmosphere = buildAtmosphere(RADIUS + 45);
+const atmosphere = buildAtmosphere(RADIUS + 2, RADIUS + 90);
 homeRoot.add(atmosphere.mesh);
 
 const sky = buildSky();
@@ -270,7 +291,7 @@ function updateSky(dt) {
   sun.color.copy(warm).lerp(white, THREE.MathUtils.smoothstep(sunUp, 0.06, 0.55));
   sun.position.copy(player.worldPos).addScaledVector(sunDir, 150);
   sun.target.position.copy(player.worldPos);
-  sun.castShadow = sunStrength > 0.01;
+  // Shadows stay on (switching them rebuilds every shader and can flash).
   farSun.position.copy(sunDir).multiplyScalar(1000);
   farSun.target.position.set(0, 0, 0);
 

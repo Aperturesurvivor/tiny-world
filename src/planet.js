@@ -342,7 +342,7 @@ export function buildScatter(seed = 7, clearDir = null, clearMeters = 7) {
   // Flowers in small meadow patches.
   const flowerCount = 4200;
   const stemMat = addWind(new THREE.MeshStandardMaterial({ color: '#5f8a3a', roughness: 1 }), { amp: 0.08, height: 0.36, fade: [90, 160] });
-  const headMat = addWind(new THREE.MeshStandardMaterial({ color: '#ffffff', roughness: 0.8, flatShading: true }), { amp: 0.08, height: 0.36, fade: [90, 160] });
+  const headMat = addWind(new THREE.MeshStandardMaterial({ color: '#ffffff', roughness: 0.8 }), { amp: 0.08, height: 0.36, fade: [90, 160] });
   const stems = new THREE.InstancedMesh(new THREE.CylinderGeometry(0.008, 0.012, 0.34, 3).translate(0, 0.17, 0), stemMat, flowerCount);
   const heads = new THREE.InstancedMesh(new THREE.IcosahedronGeometry(0.055, 0).scale(1, 0.6, 1).translate(0, 0.35, 0), headMat, flowerCount);
   const palette = ['#f6f2e6', '#f4c94a', '#a184d8', '#e8746e', '#f6f2e6', '#f0a6c4'].map((c) => new THREE.Color(c));
