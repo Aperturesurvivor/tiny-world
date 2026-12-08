@@ -26,9 +26,11 @@ export class Seabirds {
   }
 
   // Forget the old spots (the village is rebuilding).
-  clear() {
+  // colliders: the list the player checks; each bird keeps one there.
+  clear(colliders) {
     for (const b of this.birds) this.group.remove(b.anchor);
     this.birds = [];
+    this.colliders = colliders;
   }
 
   // A bird on a flat patch at dir (unit vector), radius r. along: tangent the
@@ -58,7 +60,9 @@ export class Seabirds {
       hop: 0,
       look: { y: 0, x: 0, cy: 0, cx: 0, t: seed * 3 },
       phase: seed * 10,
+      col: { kind: 'tree', p: new THREE.Vector3(), r: 0.22 },
     };
+    this.colliders?.push(b.col);
     this.birds.push(b);
     if (this.geo) this.makeMesh(b);
   }
@@ -184,6 +188,7 @@ export class Seabirds {
       const w = moving && b.state === 'walk' ? Math.sin(b.phase * 9) : 0;
       b.inner.position.set(b.pos.x, hopY + Math.abs(w) * 0.015, b.pos.y);
       b.inner.rotation.set(moving ? 0.08 : 0, b.heading, w * 0.1, 'YXZ');
+      b.col.p.set(b.pos.x, 0, b.pos.y).applyQuaternion(b.anchor.quaternion).add(b.anchor.position);
       // Head.
       const L = b.look;
       L.t -= dt;

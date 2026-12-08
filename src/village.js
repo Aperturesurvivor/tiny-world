@@ -154,6 +154,70 @@ function surfOf(geo, col) {
 }
 
 // Collects pieces into one merged mesh (position, normal, color).
+// A small open rowboat in its own frame: long axis +X (bow at +X), keel at
+// y = 0, beam along Z. Outer and inner hull skins, a rim, and wood parts
+// (floorboards, two seats, a pair of oars).
+function rowboat(L = 2.3, B = 0.95, D = 0.5) {
+  const NS = 14, NP = 8;
+  const half = (t) => (B / 2) * (t < 0 ? Math.sqrt(1 - 0.5 * t * t) : Math.pow(Math.max(0, 1 - t * t), 0.65));
+  const ring = (t, k, dy) => {
+    const w = half(t) * k;
+    const top = D + 0.07 * t * t;
+    const bot = 0.1 * Math.pow(Math.abs(t), 3) + dy;
+    const pts = [];
+    for (let j = 0; j <= NP; j++) {
+      const f = -Math.PI / 2 + (Math.PI * j) / NP;
+      pts.push(new THREE.Vector3((t * L) / 2, bot + (top - bot) * (1 - Math.cos(f)), w * Math.sin(f)));
+    }
+    return pts;
+  };
+  const skin = (k, dy, flip) => {
+    const rows = [];
+    for (let i = 0; i <= NS; i++) rows.push(ring(-1 + (2 * i) / NS, k, dy));
+    const v = [];
+    const tri = (a, b, c) => (flip ? v.push(a, c, b) : v.push(a, b, c));
+    for (let i = 0; i < NS; i++)
+      for (let j = 0; j < NP; j++) {
+        const a = rows[i][j], b = rows[i + 1][j], c = rows[i + 1][j + 1], d = rows[i][j + 1];
+        tri(a, b, c);
+        tri(a, c, d);
+      }
+    // Transom at the stern.
+    const st = rows[0];
+    for (let j = 1; j < NP - 1; j++) tri(st[0], st[j + 1], st[j]);
+    return { geo: new THREE.BufferGeometry().setFromPoints(v.flatMap((p) => [p])).toNonIndexed(), rows };
+  };
+  const fin = (g) => {
+    g.computeVertexNormals();
+    return g;
+  };
+  const outer = skin(1, 0, false);
+  const inner = skin(0.9, 0.04, true);
+  // Rim: joins the two skins along the top edge.
+  const rv = [];
+  for (let i = 0; i < NS; i++)
+    for (const j of [0, NP]) {
+      const a = outer.rows[i][j], b = outer.rows[i + 1][j], c = inner.rows[i + 1][j], d = inner.rows[i][j];
+      if (j === 0) rv.push(a, c, b, a, d, c);
+      else rv.push(a, b, c, a, c, d);
+    }
+  const rim = new THREE.BufferGeometry().setFromPoints(rv);
+  const wood = [];
+  const box = (x, y, z, sx, sy, sz, c = 'wood') => wood.push([new THREE.BoxGeometry(sx, sy, sz).translate(x, y, z), c]);
+  // Floorboards high enough to cover the sea inside the hull.
+  for (const [t0, t1, y] of [[-0.82, 0.55, 0.22], [0.55, 0.78, 0.24]]) {
+    const wd = Math.min(half(t0), half(t1)) * 1.75;
+    box(((t0 + t1) / 2) * (L / 2), y, 0, ((t1 - t0) * L) / 2, 0.03, wd);
+  }
+  for (const t of [-0.35, 0.3]) box((t * L) / 2, D - 0.14, 0, 0.2, 0.04, half(t) * 1.8);
+  // Oars resting along the seats.
+  for (const z of [-0.18, 0.18]) {
+    wood.push([new THREE.CylinderGeometry(0.02, 0.02, 1.9, 6).rotateZ(Math.PI / 2).translate(0.05, D - 0.1, z), 'wood']);
+    box(0.95, D - 0.1, z, 0.36, 0.02, 0.11, 'dark');
+  }
+  return { outer: fin(outer.geo), inner: fin(inner.geo), rim: fin(rim), wood };
+}
+
 class Batch {
   constructor() {
     this.geos = [];
@@ -342,7 +406,7 @@ export class Village {
     this.colliders.length = 0;
     // Seabirds are made once; their spots are set again below.
     if (!this.seabirds) this.seabirds = new Seabirds();
-    this.seabirds.clear();
+    this.seabirds.clear(this.colliders);
     this.group.add(this.seabirds.group);
     this.mask = new Map();
     this.spots = [];
@@ -982,6 +1046,7 @@ export class Village {
             const p = q.clone().addScaledVector(u, s / RADIUS).normalize();
             const bot = Math.min(groundR(p), top - 1) - 0.5;
             this.flat.add(G.cyl, frameAt(p, u, bot, 0.1, top + 0.55 - bot, 0.1), COL.woodDark);
+            this.colliders.push({ kind: 'tree', p: p.clone().multiplyScalar(top), r: 0.1 });
           }
         this.colliders.push({ kind: 'slab', p: q.clone().multiplyScalar(top + 0.08), u: u.clone(), n: n.clone(), hu: 0.85, hn: 0.22, top: top + 0.08 });
         this.markMask(q, 0.9);
@@ -989,10 +1054,15 @@ export class Village {
       if (j.len < 8) continue;
       // A little rowboat tied at the end.
       const bq = start.clone().addScaledVector(n, (j.len - 1.5) / RADIUS).addScaledVector(u, 1.7 / RADIUS).normalize();
-      const br = RADIUS + SEA - 0.05;
-      const m = frameAt(bq, n, br, 0.7, 0.42, 1.6);
-      this.flat.add(G.pot, m.clone().multiply(new THREE.Matrix4().makeRotationX(Math.PI)).multiply(new THREE.Matrix4().makeTranslation(0, -1, 0)), C('#3f6fa6'));
-      this.flat.add(G.box, frameAt(bq, u, br + 0.36, 1.2, 0.06, 0.3), COL.wood);
+      // Keel just under the water; floorboards above it hide the sea inside.
+      const br = RADIUS + SEA - 0.08;
+      const m = frameAt(bq, n, br, 1, 1, 1);
+      const hull = rowboat();
+      this.flat.add(hull.outer, m, C('#3f6fa6'));
+      this.flat.add(hull.inner, m, C('#c9b48e'));
+      this.flat.add(hull.rim, m, C('#f1e6cf'));
+      for (const [g, c] of hull.wood) this.flat.add(g, m, c === 'dark' ? COL.woodDark : COL.wood);
+      for (const t of [-0.55, 0.55]) this.colliders.push({ kind: 'tree', p: bq.clone().addScaledVector(n, t / RADIUS).normalize().multiplyScalar(br), r: 0.4 });
       this.boat = { q: bq, r: br };
       // A fisherman near the end, on the other side from the boat, facing
       // out to sea. (Made once; his group survives rebuilds.)
@@ -1023,6 +1093,9 @@ export class Village {
       this.flat.add(G.box, frameAt(d, tg, RADIUS + SEA - 2.2, 0.56, top - (RADIUS + SEA - 2.2) - 0.02, 0.7), tone);
       this.flat.add(G.box, frameAt(d, tg, top - 0.05, 0.53, 0.16, 0.78), hash(i, 109) < 0.5 ? C('#cfc4ab') : C('#c2b69c'));
       this.markMask(d, 0.6);
+      // Solid wall; its cap can be climbed onto and walked along.
+      const wu = tg.clone().addScaledVector(d, -tg.dot(d)).normalize();
+      this.colliders.push({ kind: 'box', p: d.clone().multiplyScalar(top + 0.11), u: wu, n: wu.clone().cross(d).normalize(), hu: 0.3, hn: 0.39, top: top + 0.11 });
       if (i % 8 === 4) {
         const n = tg.clone().cross(d).normalize();
         const b = d.clone().addScaledVector(n, 0.55 / RADIUS).normalize();
@@ -1062,6 +1135,8 @@ export class Village {
           const bot = Math.min(groundR(q), RADIUS + SEA - 1.5);
           const h = RADIUS + SEA + 0.9 - Math.abs(o) * 0.35 - bot;
           this.flat.add(G.rock, frameAt(q, tg.clone().applyAxisAngle(d, hash(i, o, 107) * 3), bot + h * 0.5, s, h * 0.6, s * 0.9), hash(i, o, 108) < 0.5 ? COL.stone : COL.stoneB);
+          // Dome collider like the planet's rocks: walk on top, solid sides.
+          this.colliders.push({ kind: 'rock', p: q.clone().multiplyScalar(bot), base: bot, r: s * 0.88, top: h * 1.05 });
         }
       }
     }
