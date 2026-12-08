@@ -158,6 +158,7 @@ export class GrassField {
             if (dominantFace(_d) !== f) continue;
             if (_d.dot(pd) < cosMax) continue;
             if (this.clearDir && _d.dot(this.clearDir) > this.clearCos) continue;
+            if (this.mask && this.mask(_d)) continue;
             const h = terrainHeight(_d);
             if (h < SEA + 1.5 || h > 17) continue;
             if (n >= MAX) continue;

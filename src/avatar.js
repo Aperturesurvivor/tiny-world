@@ -51,6 +51,7 @@ export class Avatar {
       }),
     };
     this.group = new THREE.Group();
+    this.group.scale.setScalar(0.88); // a little shorter
     const root = this.group;
 
     // Hips

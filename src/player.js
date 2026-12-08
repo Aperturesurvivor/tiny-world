@@ -10,14 +10,14 @@ const RUN = 8.2;
 const SWIM = 2.8;
 const SWIM_FAST = 4.4;
 const JUMP = 4.8;
-const EYE = 1.65;
+const EYE = 1.45; // a little shorter (body scaled 0.88)
 const BODY_RADIUS = 0.35;
 const SENS = 0.0022;
 const STEP = 0.4; // rocks lower than this can be stepped onto
 const MAX_SLOPE = 0.5; // cos(60 deg): steeper ground cannot be walked up
 const SLOW_FROM = 0.91; // cos(~25 deg): uphill slowdown starts here
 const SWIM_DEPTH = 1.3; // feet this far under the surface -> swimming
-const FLOAT_DEPTH = 1.38; // where the feet float when idle (eye just above water)
+const FLOAT_DEPTH = 1.21; // where the feet float when idle (eye just above water)
 
 const _radial = new THREE.Vector3();
 const _right = new THREE.Vector3();

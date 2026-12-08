@@ -717,3 +717,54 @@ export function findSpawn(seed = 3) {
   }
   return new THREE.Vector3(0, 1, 0);
 }
+
+// Exact radius of the rendered ground mesh along unit dir d (the mesh is flat
+// between vertices). Triangles are found through a hash of their centre
+// directions, built once; heights come from the live positions, so ground
+// edits are followed.
+const MR_CELL = 0.01;
+const mrKey = (x, y, z) => (x + 128) * 65536 + (y + 128) * 256 + (z + 128);
+let mrIndex = null;
+const _ma = new THREE.Vector3();
+const _mb = new THREE.Vector3();
+const _mc = new THREE.Vector3();
+const _mn = new THREE.Vector3();
+const _mx = new THREE.Vector3();
+export function meshRadius(mesh, d) {
+  const geo = mesh.geometry;
+  const idx = geo.index.array;
+  const pos = geo.attributes.position;
+  if (!mrIndex || mrIndex.geo !== geo) {
+    const map = new Map();
+    for (let t = 0; t < idx.length; t += 3) {
+      _ma.fromBufferAttribute(pos, idx[t]).add(_mb.fromBufferAttribute(pos, idx[t + 1])).add(_mc.fromBufferAttribute(pos, idx[t + 2])).normalize();
+      const k = mrKey(Math.floor(_ma.x / MR_CELL), Math.floor(_ma.y / MR_CELL), Math.floor(_ma.z / MR_CELL));
+      let l = map.get(k);
+      if (!l) map.set(k, (l = []));
+      l.push(t);
+    }
+    mrIndex = { geo, map };
+  }
+  const bx = Math.floor(d.x / MR_CELL), by = Math.floor(d.y / MR_CELL), bz = Math.floor(d.z / MR_CELL);
+  for (let x = -1; x <= 1; x++)
+    for (let y = -1; y <= 1; y++)
+      for (let z = -1; z <= 1; z++) {
+        const l = mrIndex.map.get(mrKey(bx + x, by + y, bz + z));
+        if (!l) continue;
+        for (const t of l) {
+          _ma.fromBufferAttribute(pos, idx[t]);
+          _mb.fromBufferAttribute(pos, idx[t + 1]);
+          _mc.fromBufferAttribute(pos, idx[t + 2]);
+          // Ray from the centre along d: inside the triangle's three edge planes?
+          if (_mx.crossVectors(_ma, _mb).dot(d) * _mn.crossVectors(_ma, _mb).dot(_mc) < 0) continue;
+          if (_mx.crossVectors(_mb, _mc).dot(d) * _mn.crossVectors(_mb, _mc).dot(_ma) < 0) continue;
+          if (_mx.crossVectors(_mc, _ma).dot(d) * _mn.crossVectors(_mc, _ma).dot(_mb) < 0) continue;
+          _mn.subVectors(_mb, _ma).cross(_mx.subVectors(_mc, _ma));
+          const den = _mn.dot(d);
+          if (Math.abs(den) < 1e-9) continue;
+          return _mn.dot(_ma) / den;
+        }
+      }
+  const h = terrainHeight(d);
+  return RADIUS + h - meshSag(d, h);
+}

@@ -172,7 +172,7 @@ export function buildWater() {
 
         // Lighting with a cartoon sun glint.
         float ndl = max(dot(n, uSun), 0.0);
-        float litBand = 0.55 + 0.45 * smoothstep(0.1, 0.16, ndl);
+        float litBand = smoothstep(0.04, 0.12, ndl) * 0.55 + smoothstep(0.38, 0.48, ndl) * 0.45;
         vec3 lit = col * (uAmbient + uSunColor * litBand);
         vec3 H = normalize(uSun + V);
         float spec = pow(max(dot(n, H), 0.0), 220.0);

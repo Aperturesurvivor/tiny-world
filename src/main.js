@@ -27,6 +27,7 @@ import { TerrainEdit } from './terrainedit.js';
 import { setTerrainOffset, refreshTerrain } from './planet.js';
 import { refreshWater } from './water.js';
 import { loadLayout, saveLayout, resetLayout } from './layout.js';
+import { Village } from './village.js';
 import { ShaderPass } from 'three/addons/postprocessing/ShaderPass.js';
 import { EffectComposer } from 'three/addons/postprocessing/EffectComposer.js';
 import { RenderPass } from 'three/addons/postprocessing/RenderPass.js';
@@ -162,17 +163,37 @@ scatter.traverse((o) => {
 });
 const colliderCorner = new Map(colliders.map((c) => [c, grid.find(c.p.clone().normalize())]));
 const _cd = new THREE.Vector3();
+// Plants on village paths or under village props are hidden too.
+let villageHide = null;
+function markVillageHide() {
+  villageHide = scatterOrig.map(({ mesh, m }) => {
+    const f = new Uint8Array(mesh.count);
+    if (!mesh.geometry.boundingSphere) mesh.geometry.computeBoundingSphere();
+    const gr = mesh.geometry.boundingSphere.radius;
+    for (let i = 0; i < mesh.count; i++) {
+      _cd.set(m[i * 16 + 12], m[i * 16 + 13], m[i * 16 + 14]);
+      // Keep a plant's own size clear of paths and props.
+      const sc = Math.hypot(m[i * 16], m[i * 16 + 1], m[i * 16 + 2]);
+      const margin = 0.3 + Math.min(3.5, gr * sc);
+      _cd.normalize();
+      f[i] = village.onPath(_cd, margin) || village.taken(_cd, margin) ? 1 : 0;
+    }
+    return f;
+  });
+  for (const c of baseColliders) c.villageHide = village.onPath(_cd.copy(c.p).normalize(), 0.4) || village.taken(_cd, 0.3);
+}
 function applyClearing() {
   const blocked = new Set();
   for (const v of buildings.occupiedCorners()) {
     blocked.add(v);
     for (const w of grid.neighbors[v]) blocked.add(w);
   }
-  for (const { mesh, m, corner } of scatterOrig) {
+  for (const [si, { mesh, m, corner }] of scatterOrig.entries()) {
     const arr = mesh.instanceMatrix.array;
+    const vh = villageHide?.[si];
     for (let i = 0; i < mesh.count; i++) {
       const o = i * 16;
-      const hide = blocked.size > 0 && blocked.has(corner[i]);
+      const hide = (blocked.size > 0 && blocked.has(corner[i])) || (vh && vh[i]);
       for (let j = 0; j < 16; j++) arr[o + j] = hide ? 0 : m[o + j];
     }
     mesh.instanceMatrix.needsUpdate = true;
@@ -180,9 +201,11 @@ function applyClearing() {
   colliders.length = 0;
   for (const c of baseColliders) {
     if (blocked.size && blocked.has(colliderCorner.get(c))) continue;
+    if (c.villageHide) continue;
     colliders.push(c);
   }
   colliders.push(...buildings.colliders);
+  if (village) colliders.push(...village.colliders);
 }
 
 const grassField = new GrassField(fireDir, 1.4);
@@ -297,14 +320,33 @@ function onGround(dir, mode, radius, target) {
 }
 function onGroundEnd() {
   saveWorld();
+  rebuildVillage();
+}
+// The village follows the houses: rebuild it a moment after edits stop.
+let village = null;
+let villageTimer = 0;
+function rebuildVillage() {
+  village.rebuild();
+  markVillageHide();
+  applyClearing();
   grassField.rebuildNow(player.pos);
+}
+function onBlocksChange() {
+  applyClearing();
+  clearTimeout(villageTimer);
+  villageTimer = setTimeout(rebuildVillage, 500);
 }
 
 function saveWorld() {
   saveLayout(buildings.list(), groundEdit.list());
 }
-const editor = new Editor({ camera, canvas, grid, buildings, onChange: applyClearing, onGround, onGroundEnd, onSave: saveWorld });
+const editor = new Editor({ camera, canvas, grid, buildings, onChange: onBlocksChange, onGround, onGroundEnd, onSave: saveWorld });
 editor.load(layout.blocks);
+village = new Village({ grid, buildings, fireDir, sunDir: buildings.sunDir, terrain });
+homeRoot.add(village.group);
+village.rebuild();
+markVillageHide();
+grassField.mask = (d) => village.onPath(d, 0.05) || village.taken(d, 0.1);
 homeRoot.add(editor.outline, editor.ring);
 applyClearing();
 player.spawn(spawnDir, fire.group.position);
@@ -421,6 +463,8 @@ function updateSky(dt) {
   wu.uSun.value.copy(lightDir);
   const homeFar = body !== home;
   wu.uSunColor.value.copy(sun.color).multiplyScalar(sun.intensity / 3.2);
+  // Moonlight is weaker on the sea, so the water does not glow at night.
+  wu.uSunColor.value.multiplyScalar(0.45 + 0.55 * sunStrength);
   if (homeFar) wu.uSunColor.value.copy(white);
   wu.uAmbient.value.copy(hemi.color).multiplyScalar(hemi.intensity * 0.55);
   if (homeFar) wu.uAmbient.value.setRGB(0.18, 0.2, 0.26);
@@ -639,6 +683,7 @@ function step(dt) {
   if (player.altitude() < 60) grassField.update(player.pos);
   updateSky(dt);
   fire.update(dt);
+  village.update(dt, east);
   clouds.group.rotateOnAxis(axis, dt * 0.004);
   composer.render();
 }
@@ -655,6 +700,7 @@ window.__world = {
   home,
   grid,
   buildings,
+  village,
   editor,
   groundEdit,
   // Layout as JSON (to copy into src/layout.json), or back to the repo's.

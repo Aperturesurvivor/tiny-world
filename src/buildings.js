@@ -24,7 +24,8 @@ const AN = 5; // arch subdivisions
 export const WALL_COLORS = ['#f6ead2', '#e8875a', '#f0c25e', '#a9cc8c', '#8ab9db', '#eca3a0', '#b7a3dc', '#f3f0e6'].map(
   (c) => new THREE.Color(c),
 );
-const ROOF_COLORS = ['#c8502e', '#3e6da8', '#2f8a6c', '#c8502e', '#3e6da8', '#2f8a6c', '#3e6da8', '#c8502e'].map(
+// Temperate Mediterranean: mostly terracotta, a few blue accents.
+const ROOF_COLORS = ['#c8582e', '#d06a3a', '#b8502c', '#c8582e', '#3f6fa6', '#c25a32', '#d27240', '#bf5530'].map(
   (c) => new THREE.Color(c),
 );
 const STONE = new THREE.Color('#a39a88');
@@ -32,6 +33,11 @@ const STONE_DARK = new THREE.Color('#6f675a');
 const TRIM = new THREE.Color('#f3eee4');
 const DOOR = new THREE.Color('#7a4a2c');
 const SOFFIT = new THREE.Color('#5c4232');
+const WOOD = new THREE.Color('#8a5a36');
+const WOOD_DARK = new THREE.Color('#5e3b22');
+const IRON = new THREE.Color('#3a3430');
+const LEAF = [new THREE.Color('#4f9a3e'), new THREE.Color('#3d8236'), new THREE.Color('#67ad48')];
+const BLOOM = ['#e8475a', '#f5a3c0', '#ffd34d', '#ffffff', '#b77fe0', '#ff8a3d'].map((c) => new THREE.Color(c));
 
 const key = (v, L) => v * 64 + L;
 function hash(a, b = 0, c = 0) {
@@ -135,6 +141,10 @@ export class Buildings {
 
   rebuild() {
     const g = this.grid;
+    // Records for the village decor (paths, props, smoke).
+    this.doors = [];
+    this.chimneys = [];
+    this.wallFeet = [];
     const P = (v) => g.point(v, new THREE.Vector3());
     const ground = (d) => Math.max(surfaceRadius(d), SEA_R + 0.3);
 
@@ -306,6 +316,86 @@ export class Buildings {
     const u = new THREE.Vector3();
     const nrm = new THREE.Vector3();
     const tmp = new THREE.Vector3();
+    const _e1 = new THREE.Vector3();
+    const _e2 = new THREE.Vector3();
+    // Quad / triangle that faces `outv` (winding fixed to match).
+    const oq = (o, a, b, c, d, outv, col) => {
+      _e1.subVectors(b, a);
+      _e2.subVectors(c, a);
+      if (_e1.cross(_e2).dot(outv) < 0) quad(o, d, c, b, a, col);
+      else quad(o, a, b, c, d, col);
+    };
+    const ot = (o, a, b, c, outv, col) => {
+      _e1.subVectors(b, a);
+      _e2.subVectors(c, a);
+      if (_e1.cross(_e2).dot(outv) < 0) tri(o, a, c, b, col);
+      else tri(o, a, b, c, col);
+    };
+    // Box on the wall frame (u across, up, nrm out). p = bottom centre.
+    const bx = (o, p, hu, hn, h, col, bottom = false) => {
+      const c = (x, y, z) => p.clone().addScaledVector(u, x * hu).addScaledVector(up, y * h).addScaledVector(nrm, z * hn);
+      const top = col.clone().multiplyScalar(1.1);
+      oq(o, c(-1, 1, -1), c(1, 1, -1), c(1, 1, 1), c(-1, 1, 1), up, top);
+      oq(o, c(-1, 0, 1), c(1, 0, 1), c(1, 1, 1), c(-1, 1, 1), nrm, col);
+      oq(o, c(-1, 0, -1), c(1, 0, -1), c(1, 1, -1), c(-1, 1, -1), nrm.clone().negate(), col);
+      oq(o, c(1, 0, -1), c(1, 0, 1), c(1, 1, 1), c(1, 1, -1), u, col);
+      oq(o, c(-1, 0, -1), c(-1, 0, 1), c(-1, 1, 1), c(-1, 1, -1), u.clone().negate(), col);
+      if (bottom) oq(o, c(-1, 0, -1), c(1, 0, -1), c(1, 0, 1), c(-1, 0, 1), up.clone().negate(), col.clone().multiplyScalar(0.7));
+    };
+    // A small eight-sided gem (flower heads, leaves).
+    const gem = (o, p, s, col) => {
+      const P6 = [u, up, nrm].flatMap((a) => [a.clone().multiplyScalar(s), a.clone().multiplyScalar(-s)]);
+      P6[2].multiplyScalar(0.8);
+      P6[3].multiplyScalar(0.8);
+      const X = [P6[0], P6[1]], Y = [P6[2], P6[3]], Z = [P6[4], P6[5]];
+      for (const x of X)
+        for (const y of Y)
+          for (const z of Z) {
+            const outv = x.clone().add(y).add(z);
+            ot(o, p.clone().add(x), p.clone().add(y), p.clone().add(z), outv, col);
+          }
+    };
+    // Flowers in a row above point p (along u), width w.
+    const flowers = (o, p, w, seed) => {
+      const n = Math.max(3, Math.round(w / 0.16));
+      for (let j = 0; j < n; j++) {
+        const x = (j / (n - 1) - 0.5) * w;
+        const q = p.clone().addScaledVector(u, x).addScaledVector(nrm, (hash(seed, j, 1) - 0.5) * 0.1);
+        gem(o, q.clone().addScaledVector(up, 0.04), 0.09, LEAF[j % 3]);
+        if (hash(seed, j, 2) < 0.8) {
+          const bc = BLOOM[Math.floor(hash(seed, 3) * BLOOM.length + (hash(seed, j, 4) < 0.25 ? 1 : 0)) % BLOOM.length];
+          gem(o, q.addScaledVector(up, 0.11 + hash(seed, j, 5) * 0.06), 0.055, bc);
+        }
+      }
+    };
+    // Sloped roof piece sticking out of the wall: back edge at height r,
+    // reaching out by depth and dropping by drop. Striped if stripes > 0.
+    const lean = (o, cdir, r, w, depth, drop, col, col2 = null, stripes = 0) => {
+      const p = at(cdir, r).addScaledVector(nrm, 0.02);
+      const th = 0.07;
+      const n = stripes || 1;
+      const outTop = up.clone().multiplyScalar(depth).addScaledVector(nrm, drop);
+      for (let j = 0; j < n; j++) {
+        const x0 = -w / 2 + (w * j) / n, x1 = -w / 2 + (w * (j + 1)) / n;
+        const c = col2 && j % 2 ? col2 : col;
+        const b0 = p.clone().addScaledVector(u, x0), b1 = p.clone().addScaledVector(u, x1);
+        const f0 = b0.clone().addScaledVector(nrm, depth).addScaledVector(up, -drop);
+        const f1 = b1.clone().addScaledVector(nrm, depth).addScaledVector(up, -drop);
+        oq(o, b0, b1, f1, f0, outTop, c);
+        const dn = (x) => x.clone().addScaledVector(up, -th);
+        oq(o, dn(b0), dn(b1), dn(f1), dn(f0), outTop.clone().negate(), SOFFIT);
+        // Front edge (a short hanging strip on striped awnings).
+        const hang = stripes ? 0.14 : th;
+        oq(o, f0, f1, f1.clone().addScaledVector(up, -hang), f0.clone().addScaledVector(up, -hang), nrm, c.clone().multiplyScalar(0.85));
+      }
+      // Sides.
+      for (const sx of [-w / 2, w / 2]) {
+        const b = p.clone().addScaledVector(u, sx);
+        const f = b.clone().addScaledVector(nrm, depth).addScaledVector(up, -drop);
+        const sideOut = u.clone().multiplyScalar(Math.sign(sx));
+        oq(o, b, f, f.clone().addScaledVector(up, -th), b.clone().addScaledVector(up, -th), sideOut, col.clone().multiplyScalar(0.75));
+      }
+    };
     // A flat rectangle on a wall: centre point on the wall line at radius r,
     // width w, height h, pushed out by off.
     const panel = (o, cdir, r, w, h, off, col) => {
@@ -359,15 +449,18 @@ export class Buildings {
       const hw = 0.7;
       const LAND = 1.0, RISE = 0.2, RUN = 0.34;
       const g0 = box(-hw, hw, 0, LAND, cdir, r0, STONE);
-      if (r0 - g0 < 0.12) return;
+      let end = LAND;
+      if (r0 - g0 < 0.12) return end;
       for (let k = 1; k <= 30; k++) {
         const top = r0 - k * RISE;
         const d0 = LAND + (k - 1) * RUN;
         const gr = groundAt(at(cdir, top).addScaledVector(nrm, d0 + RUN / 2));
         if (top < gr - 0.05) break;
         box(-hw, hw, d0, d0 + RUN, cdir, top, STONE);
+        end = d0 + RUN;
         if (top - gr < RISE) break;
       }
+      return end;
     };
 
     // Orient every wall so it runs with the outside on its right; then chain
@@ -593,29 +686,91 @@ export class Buildings {
       }
 
       const isDoor = w.L === 0 && doorFor.get(clusterOf.get(w.k)) === w.id;
+      const wallBase = w.L === 0 && !isDoor;
+      if (wallBase) this.wallFeet.push({ p: at(cdir, r0), n: nrm.clone(), u: u.clone(), len, color: w.color, id: w.id });
       if (isDoor && len > 1.1) {
         panel(out.detail, cdir, r0, 1.06, 2.12, 0.02, TRIM);
         panel(out.detail, cdir, r0, 0.86, 1.98, 0.04, DOOR);
-        stairs(cdir, r0);
-        // Small lamp over the door.
-        panel(out.lit, cdir, r0 + 2.3, 0.18, 0.22, 0.09, null);
+        // Planks and a knob.
+        for (const x of [-0.22, 0, 0.22]) {
+          const cd = cdir.clone().addScaledVector(u, x / D).normalize();
+          panel(out.detail, cd, r0 + 0.05, 0.03, 1.86, 0.05, WOOD_DARK);
+        }
+        gem(out.detail, at(cdir, r0 + 1.0).addScaledVector(u, 0.3).addScaledVector(nrm, 0.07), 0.04, IRON);
+        const stairOut = stairs(cdir, r0);
+        // A little roof over the door on two brackets.
+        lean(out.detail, cdir, r0 + 2.42, 1.6, 0.8, 0.3, roofCol.clone().multiplyScalar(0.95));
+        for (const sx of [-0.68, 0.68]) {
+          const bp = at(cdir, r0 + 1.95).addScaledVector(u, sx);
+          bx(out.detail, bp.addScaledVector(nrm, 0.3), 0.04, 0.3, 0.12, WOOD_DARK, true);
+        }
+        // Lantern beside the door.
+        const lp = at(cdir, r0 + 1.45).addScaledVector(u, 0.82).addScaledVector(nrm, 0.16);
+        bx(out.detail, lp.clone().addScaledVector(up, -0.05), 0.09, 0.09, 0.05, IRON, true);
+        bx(out.detail, lp.clone().addScaledVector(up, 0.24), 0.1, 0.1, 0.05, IRON, true);
+        bx(out.detail, at(cdir, r0 + 1.55).addScaledVector(u, 0.82).addScaledVector(nrm, 0.04), 0.025, 0.06, 0.03, IRON, true);
+        bx(out.lit, lp, 0.07, 0.07, 0.24, new THREE.Color(1, 1, 1));
+        this.doors.push({ p: at(cdir, r0), n: nrm.clone(), u: u.clone(), up: up.clone(), r0, stairOut, cluster: clusterOf.get(w.k), color: w.color });
       } else if (len > 1.0 && hash(w.id, w.L, 3) < 0.78) {
-        const wy = r0 + (w.L === 0 ? 0.95 : 0.85);
-        const ww = Math.min(0.62, len * 0.45);
-        panel(out.detail, cdir, wy - 0.08, ww + 0.16, 1.16, 0.025, TRIM);
+        const balcony = w.L > 0 && len > 1.7 && hash(w.id, w.L, 13) < 0.22 && !this.has(w.to, w.L - 1);
+        const wy = balcony ? r0 + 0.12 : r0 + (w.L === 0 ? 0.95 : 0.85);
+        const ww = balcony ? Math.min(0.7, len * 0.4) : Math.min(0.62, len * 0.45);
+        const wh = balcony ? 1.85 : 1.0;
+        panel(out.detail, cdir, wy - 0.08, ww + 0.16, wh + 0.16, 0.025, TRIM);
         const lit = hash(w.id, w.L, 5) < 0.62;
-        panel(lit ? out.lit : out.dark, cdir, wy, ww, 1.0, 0.04, null);
-        // Glazing bar.
-        panel(out.detail, cdir, wy + 0.47, ww, 0.05, 0.05, TRIM);
-        ledge(out.detail, cdir, wy - 0.12, ww + 0.24, 0.12, 0.06, TRIM);
-        if (hash(w.id, w.L, 9) < 0.35 && len > 1.5) {
-          // Shutters.
+        panel(lit ? out.lit : out.dark, cdir, wy, ww, wh, 0.04, null);
+        // Glazing bars.
+        panel(out.detail, cdir, wy + wh * 0.47, ww, 0.05, 0.05, TRIM);
+        panel(out.detail, cdir, wy, 0.04, wh, 0.05, TRIM);
+        const sillCol = TRIM;
+        if (balcony) {
+          // Balcony: a stone slab, railing posts and a top rail.
+          const bw = ww + 0.9, bd = 0.62;
+          const bp = at(cdir, r0 - 0.14).addScaledVector(nrm, bd / 2);
+          bx(out.detail, bp, bw / 2, bd / 2, 0.14, STONE, true);
+          const railTop = 0.82;
+          const posts = Math.round(bw / 0.22);
+          for (let j = 0; j <= posts; j++) {
+            const x = -bw / 2 + 0.04 + ((bw - 0.08) * j) / posts;
+            bx(out.detail, at(cdir, r0).addScaledVector(nrm, bd - 0.05).addScaledVector(u, x), 0.022, 0.022, railTop, IRON);
+          }
+          for (const sx of [-1, 1])
+            for (let j = 0; j < 3; j++)
+              bx(out.detail, at(cdir, r0).addScaledVector(nrm, 0.12 + j * 0.2).addScaledVector(u, sx * (bw / 2 - 0.04)), 0.022, 0.022, railTop, IRON);
+          bx(out.detail, at(cdir, r0 + railTop).addScaledVector(nrm, bd - 0.05), bw / 2, 0.04, 0.05, IRON, true);
+          for (const sx of [-1, 1])
+            bx(out.detail, at(cdir, r0 + railTop).addScaledVector(nrm, bd / 2).addScaledVector(u, sx * (bw / 2 - 0.04)), 0.04, bd / 2, 0.05, IRON, true);
+          if (hash(w.id, 17) < 0.6) {
+            // A flower box on the rail.
+            const fp = at(cdir, r0 + railTop - 0.22).addScaledVector(nrm, bd + 0.07);
+            bx(out.detail, fp, bw * 0.3, 0.09, 0.2, WOOD, true);
+            flowers(out.detail, fp.clone().addScaledVector(up, 0.2), bw * 0.55, w.id + 1);
+          }
+        } else {
+          ledge(out.detail, cdir, wy - 0.12, ww + 0.24, 0.12, 0.06, sillCol);
+          const box = hash(w.id, w.L, 21) < 0.5;
+          const awning = !box && w.L === 0 && len > 1.3 && hash(w.id, 23) < 0.55;
+          if (box) {
+            // Window box with flowers.
+            const fp = at(cdir, wy - 0.42).addScaledVector(nrm, 0.16);
+            bx(out.detail, fp, (ww + 0.22) / 2, 0.15, 0.3, WOOD, true);
+            bx(out.detail, fp.clone().addScaledVector(up, 0.27), (ww + 0.26) / 2, 0.17, 0.04, WOOD_DARK, false);
+            flowers(out.detail, fp.clone().addScaledVector(up, 0.3), ww + 0.1, w.id);
+          }
+          if (awning) {
+            const ac = hash(w.id, 29) < 0.5 ? roofCol : col.clone().multiplyScalar(0.8);
+            lean(out.detail, cdir, wy + wh + 0.22, ww + 0.5, 0.62, 0.36, ac, TRIM, 5);
+          }
+        }
+        if (!balcony && hash(w.id, w.L, 9) < 0.35 && len > 1.5) {
+          // Shutters, with slats.
           const sh = roofCol.clone().lerp(col, 0.25);
           tmp.copy(u);
           const side = ww / 2 + 0.2;
           for (const sgn of [-1, 1]) {
             const cd = cdir.clone().addScaledVector(tmp, (sgn * side) / D).normalize();
             panel(out.detail, cd, wy, 0.3, 1.0, 0.035, sh);
+            for (let j = 1; j < 6; j++) panel(out.detail, cd, wy + j * 0.166 - 0.012, 0.26, 0.024, 0.045, sh.clone().multiplyScalar(0.8));
           }
         }
       }
@@ -717,6 +872,7 @@ export class Buildings {
           quad(out.detail, at(a, bot), at(b, bot), at(b, top), at(a, top), cc);
         }
         quad(out.detail, at(pts[0], top), at(pts[1], top), at(pts[2], top), at(pts[3], top), STONE_DARK);
+        this.chimneys.push(at(cp, top + 0.1));
       }
     }
 
