@@ -26,7 +26,9 @@ const JET_DOWN = 5;
 const JET_MOVE = 3.2;
 const JET_BOOST = 1.9;
 const JET_BRAKE = 5; // X: slow down against the nearest body
-const ROLL_SPEED = 1.6; // Q / E in flight, rad/s
+const ROLL_SPEED = 1.6; // Q / E in free flight, rad/s
+const NEAR_IN = 60; // below this altitude the body stays upright
+const NEAR_OUT = 70;
 // Fuel: seconds of plain thrust. Boost burns 2.5x. Refills on the ground.
 const FUEL_MAX = 14;
 const FUEL_DELAY = 2.5; // seconds without thrust before it refills
@@ -42,6 +44,7 @@ const _diff = new THREE.Vector3();
 const _down = new THREE.Vector3();
 const _back = new THREE.Vector3();
 const _look = new THREE.Vector3();
+const _tmp = new THREE.Vector3();
 const _thrust = new THREE.Vector3();
 const _cam = new THREE.Vector3();
 const _axis = new THREE.Vector3();
@@ -87,6 +90,7 @@ export class Player {
     this.thrustVec = new THREE.Vector3();
     this.fuel = FUEL_MAX;
     this.sinceThrust = 99;
+    this.nearBody = true;
     this.fuelMax = FUEL_MAX;
   }
 
@@ -131,9 +135,14 @@ export class Player {
     const body = this.body;
     const radial = _radial.copy(this.pos).normalize();
     const g = body.gravityAt(this.pos);
+    // Near a body (below ~60 m, out again above ~70 m) the body stays upright
+    // and the mouse only turns the head. Higher up it is free 6-axis flight.
+    const alt = this.altitude();
+    if (alt < NEAR_IN) this.nearBody = true;
+    else if (alt > NEAR_OUT) this.nearBody = false;
     this.alignUp(radial, dt);
-    // Flying: all mouse pitch turns the body (free 6-axis flight), Q / E roll.
-    if (this.jet) {
+    // Free flight: all mouse pitch turns the body, Q / E roll.
+    if (this.jet && !this.nearBody) {
       const excess = this.pitch;
       const roll = (this.keys.has('KeyE') ? 1 : 0) - (this.keys.has('KeyQ') ? 1 : 0);
       if (roll) {
@@ -190,8 +199,11 @@ export class Player {
 
     let jumped = false;
     if (this.jet) {
-      // Thrust in the camera frame; no drag, only gravity.
-      _look.copy(this.forward).multiplyScalar(Math.cos(this.pitch)).addScaledVector(up, Math.sin(this.pitch));
+      // Near a body: thrust in the upright body frame (W/S along the ground,
+      // Space/C straight up/down). Free flight: in the camera frame.
+      // No drag, only gravity.
+      if (this.nearBody) _look.copy(this.forward);
+      else _look.copy(this.forward).multiplyScalar(Math.cos(this.pitch)).addScaledVector(up, Math.sin(this.pitch));
       _thrust.set(0, 0, 0);
       if (k.has('KeyW') || k.has('ArrowUp')) _thrust.add(_look);
       if (k.has('KeyS') || k.has('ArrowDown')) _thrust.sub(_look);
@@ -342,29 +354,30 @@ export class Player {
     this.updateCamera(dt, newUp, running, moving);
   }
 
-  // Turn the view's "up" toward the body's radial up as one rotation, applied to
-  // the look direction too, so the view never spins or flips.
+  // Near a body, turn the body upright (its "up" toward the radial up). The
+  // head keeps looking where it looked: only the roll eases out, as the
+  // pitch moves into the head. In free flight nothing turns you.
   alignUp(radial, dt) {
     const angle = this.up.angleTo(radial);
     if (angle < 1e-5) return;
-    // Standing or swimming: level out over about half a second. In the air,
-    // only close to the ground (below ~35 m) does it ease you feet-down, and
-    // never while you roll. Higher up nothing turns your view.
-    let rate = 7;
-    let min = 0.4;
-    if (!this.grounded && !this.swimming) {
-      if (this.keys.has('KeyQ') || this.keys.has('KeyE')) return;
-      const near = 1 - THREE.MathUtils.smoothstep(this.altitude(), 6, 35);
-      if (near <= 0) return;
-      rate = 1.4 * near;
-      min = 0.15 * near;
-    }
-    const step = Math.min(angle, Math.max(angle * (1 - Math.exp(-rate * dt)), min * dt));
+    const settled = this.grounded || this.swimming;
+    if (!settled && !this.nearBody) return;
+    const rate = settled ? 7 : 3;
+    const step = Math.min(angle, Math.max(angle * (1 - Math.exp(-rate * dt)), 0.4 * dt));
+    _look.copy(this.forward).multiplyScalar(Math.cos(this.pitch)).addScaledVector(this.up, Math.sin(this.pitch));
     _axis.crossVectors(this.up, radial);
     if (_axis.lengthSq() < 1e-10) _axis.crossVectors(this.up, this.forward); // exactly upside down
     _qa.setFromAxisAngle(_axis.normalize(), step);
     this.up.applyQuaternion(_qa).normalize();
     this.forward.applyQuaternion(_qa);
+    // Keep the look direction: new forward is the look flattened, new pitch
+    // its angle above the horizon.
+    const s = _look.dot(this.up);
+    _tmp.copy(_look).addScaledVector(this.up, -s);
+    if (_tmp.lengthSq() > 1e-6) {
+      this.forward.copy(_tmp.normalize());
+      this.pitch = THREE.MathUtils.clamp(Math.asin(THREE.MathUtils.clamp(s, -1, 1)), -1.45, 1.45);
+    }
   }
 
   pushOut(dx, min, up) {
