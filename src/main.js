@@ -211,7 +211,7 @@ sc.bottom = -42;
 sc.near = 1;
 sc.far = 320;
 sun.shadow.bias = -0.0004;
-sun.shadow.normalBias = 0.04;
+sun.shadow.normalBias = 0.12; // curved house walls need more (no acne stripes)
 scene.add(sun, sun.target);
 
 const hemi = new THREE.HemisphereLight(0xaaccff, 0x332a20, 1.0);

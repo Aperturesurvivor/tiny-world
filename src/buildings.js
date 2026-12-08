@@ -14,27 +14,47 @@ const RADIUS_FALLBACK = 140;
 //   with a stone base down to the ground.
 export const LEVEL_H = 2.7;
 const ROOF_H = 1.25;
-const OVERHANG = 0.38;
+const OVERHANG = 0.42;
+const FILLET = 0.5; // corner rounding radius (m)
+const FASCIA = 0.24; // roof edge thickness (m)
 const MAX_LEVEL = 30;
 const ARCH = LEVEL_H * 0.8; // how far an arch drops below its block
 const AN = 5; // arch subdivisions
 
-export const WALL_COLORS = ['#efe3cb', '#d98b62', '#e3b65e', '#a3bb8e', '#86abc4', '#d9a1a0', '#ac9dc6', '#d7d6cf'].map(
+export const WALL_COLORS = ['#f6ead2', '#e8875a', '#f0c25e', '#a9cc8c', '#8ab9db', '#eca3a0', '#b7a3dc', '#f3f0e6'].map(
   (c) => new THREE.Color(c),
 );
-const ROOF_COLORS = ['#9b4b34', '#46505f', '#3f6b63', '#9b4b34', '#46505f', '#3f6b63', '#46505f', '#9b4b34'].map(
+const ROOF_COLORS = ['#c8502e', '#3e6da8', '#2f8a6c', '#c8502e', '#3e6da8', '#2f8a6c', '#3e6da8', '#c8502e'].map(
   (c) => new THREE.Color(c),
 );
-const STONE = new THREE.Color('#8c8578');
-const STONE_DARK = new THREE.Color('#5e584f');
+const STONE = new THREE.Color('#a39a88');
+const STONE_DARK = new THREE.Color('#6f675a');
 const TRIM = new THREE.Color('#f3eee4');
-const DOOR = new THREE.Color('#5b3b2a');
+const DOOR = new THREE.Color('#7a4a2c');
 
 const key = (v, L) => v * 64 + L;
 function hash(a, b = 0, c = 0) {
   let h = (a * 374761393 + b * 668265263 + c * 2147483647) | 0;
   h = Math.imul(h ^ (h >>> 13), 1274126177);
   return ((h ^ (h >>> 16)) >>> 0) / 4294967296;
+}
+
+function toonRamp() {
+  const n = 64;
+  const data = new Uint8Array(n * 4);
+  const ss = (a, b, x) => {
+    const t = Math.min(1, Math.max(0, (x - a) / (b - a)));
+    return t * t * (3 - 2 * t);
+  };
+  for (let i = 0; i < n; i++) {
+    const x = i / (n - 1);
+    const v = 0.46 + 0.3 * ss(0.22, 0.3, x) + 0.24 * ss(0.55, 0.63, x);
+    data.set([v * 255, v * 255, v * 255, 255], i * 4);
+  }
+  const t = new THREE.DataTexture(data, n, 1);
+  t.minFilter = t.magFilter = THREE.LinearFilter;
+  t.needsUpdate = true;
+  return t;
 }
 
 export class Buildings {
@@ -44,13 +64,13 @@ export class Buildings {
     this.group = new THREE.Group();
     this.colliders = [];
 
-    const wallMat = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.88, flatShading: true });
-    const roofMat = new THREE.MeshStandardMaterial({
-      vertexColors: true,
-      roughness: 0.75,
-      flatShading: true,
-      side: THREE.DoubleSide,
-    });
+    // Cel lighting: a few soft-edged bands of light instead of a smooth fade.
+    const ramp = toonRamp();
+    const wallMat = new THREE.MeshToonMaterial({ vertexColors: true, gradientMap: ramp });
+    const flatMat = new THREE.MeshToonMaterial({ vertexColors: true, gradientMap: ramp });
+    const roofMat = new THREE.MeshToonMaterial({ vertexColors: true, gradientMap: ramp, side: THREE.DoubleSide });
+    // Closed curved walls: cast shadows from back faces (no stripes).
+    wallMat.shadowSide = THREE.BackSide;
     this.sunDir = { value: new THREE.Vector3(0, 1, 0) };
     const glassMat = (lit) => {
       const m = new THREE.MeshStandardMaterial({
@@ -79,9 +99,10 @@ export class Buildings {
       return m;
     };
     this.meshes = {
-      wall: new THREE.Mesh(new THREE.BufferGeometry(), wallMat),
+      smooth: new THREE.Mesh(new THREE.BufferGeometry(), wallMat),
+      wall: new THREE.Mesh(new THREE.BufferGeometry(), flatMat),
       roof: new THREE.Mesh(new THREE.BufferGeometry(), roofMat),
-      detail: new THREE.Mesh(new THREE.BufferGeometry(), wallMat),
+      detail: new THREE.Mesh(new THREE.BufferGeometry(), flatMat),
       lit: new THREE.Mesh(new THREE.BufferGeometry(), glassMat(true)),
       dark: new THREE.Mesh(new THREE.BufferGeometry(), glassMat(false)),
     };
@@ -94,7 +115,7 @@ export class Buildings {
     this.meshes.lit.castShadow = false;
     this.meshes.dark.castShadow = false;
     // For picking: one entry per triangle of wall + roof meshes.
-    this.pick = { wall: [], roof: [] };
+    this.pick = { wall: [], roof: [], smooth: [] };
   }
 
   has(v, L) {
@@ -187,6 +208,7 @@ export class Buildings {
 
     const out = {
       wall: { pos: [], col: [], pick: [] },
+      smooth: { pos: [], col: [], nrm: [], pick: [] },
       roof: { pos: [], col: [], pick: [] },
       detail: { pos: [], col: [] },
       lit: { pos: [] },
@@ -270,8 +292,11 @@ export class Buildings {
         const wn = g.quads[q * 4 + ((i + 1) % 4)];
         const wp = g.quads[q * 4 + ((i + 3) % 4)];
         const c = center(q);
-        if (!this.has(wn, L)) walls.push({ k, v, L, q, i, side: 0, color, a: mid(v, wn), b: c, to: wn, id: wallId(v, q, 0) });
-        if (!this.has(wp, L)) walls.push({ k, v, L, q, i, side: 1, color, a: c, b: mid(wp, v), to: wp, id: wallId(v, q, 1) });
+        const mk = (x, y) => 'm' + Math.min(x, y) + '_' + Math.max(x, y);
+        if (!this.has(wn, L))
+          walls.push({ k, v, L, q, i, side: 0, color, a: mid(v, wn), b: c, ak: mk(v, wn), bk: 'c' + q, to: wn, id: wallId(v, q, 0) });
+        if (!this.has(wp, L))
+          walls.push({ k, v, L, q, i, side: 1, color, a: c, b: mid(wp, v), ak: 'c' + q, bk: mk(wp, v), to: wp, id: wallId(v, q, 1) });
       }
     }
     for (const w of walls) {
@@ -359,6 +384,190 @@ export class Buildings {
       }
     };
 
+    // Orient every wall so it runs with the outside on its right; then chain
+    // walls of one cluster and level into loops.
+    for (const w of walls) {
+      setCur(w.k);
+      const upv = cur.up;
+      u.subVectors(w.b, w.a);
+      u.addScaledVector(upv, -u.dot(upv));
+      nrm.crossVectors(u, upv);
+      tmp.subVectors(P(w.to), P(w.v));
+      w.flip = nrm.dot(tmp) < 0;
+      w.A = w.flip ? w.b : w.a;
+      w.B = w.flip ? w.a : w.b;
+      w.Ak = w.flip ? w.bk : w.ak;
+      w.Bk = w.flip ? w.ak : w.bk;
+    }
+    const groups = new Map();
+    for (const w of walls) {
+      const gk = clusterOf.get(w.k) * 64 + w.L;
+      if (!groups.has(gk)) groups.set(gk, []);
+      groups.get(gk).push(w);
+    }
+    const loops = [];
+    for (const list of groups.values()) {
+      const starts = new Map();
+      for (const w of list) {
+        if (!starts.has(w.Ak)) starts.set(w.Ak, []);
+        starts.get(w.Ak).push(w);
+      }
+      const used = new Set();
+      for (const w0 of list) {
+        if (used.has(w0)) continue;
+        const loop = [];
+        let w = w0;
+        while (w && !used.has(w)) {
+          used.add(w);
+          loop.push(w);
+          const nx = starts.get(w.Bk) || [];
+          w = nx.find((x) => !used.has(x)) || null;
+        }
+        // Points where two loops touch (diagonal blocks) stay sharp.
+        loop.pinch = loop.map((x) => (starts.get(x.Ak) || []).length > 1);
+        const closed = loop.length > 2 && loop[loop.length - 1].Bk === loop[0].Ak;
+        loops.push({ walls: loop, closed });
+      }
+    }
+
+    // Rounded outline of a loop at the floor sphere: corners become short
+    // curves. Returns [{p, w}] with p a 3D point (radius D) and w its wall.
+    const roundLoop = (lp) => {
+      const ws = lp.walls;
+      const D = cur.D;
+      const pts = ws.map((w) => w.A.clone().multiplyScalar(D));
+      if (!lp.closed) pts.push(ws[ws.length - 1].B.clone().multiplyScalar(D));
+      const n = pts.length;
+      const out = [];
+      const din = new THREE.Vector3(), dout = new THREE.Vector3();
+      for (let i = 0; i < n; i++) {
+        const w = ws[Math.min(i, ws.length - 1)];
+        const wPrev = ws[(i + ws.length - 1) % ws.length];
+        const open = !lp.closed && (i === 0 || i === n - 1);
+        if (open || ws.pinch?.[i]) {
+          out.push({ p: pts[i], w });
+          continue;
+        }
+        const Q = pts[i], Pp = pts[(i + n - 1) % n], Pn = pts[(i + 1) % n];
+        din.subVectors(Q, Pp);
+        dout.subVectors(Pn, Q);
+        const lin = din.length(), lout = dout.length();
+        din.normalize();
+        dout.normalize();
+        const ang = Math.acos(THREE.MathUtils.clamp(din.dot(dout), -1, 1));
+        if (ang < 0.2) {
+          out.push({ p: Q, w });
+          continue;
+        }
+        const t = Math.min(FILLET * Math.tan(ang / 2), 0.32 * lin, 0.32 * lout);
+        const S = Q.clone().addScaledVector(din, -t);
+        const E = Q.clone().addScaledVector(dout, t);
+        const K = 4;
+        for (let k = 0; k <= K; k++) {
+          const a = k / K;
+          const p = S.clone()
+            .multiplyScalar((1 - a) * (1 - a))
+            .addScaledVector(Q, 2 * a * (1 - a))
+            .addScaledVector(E, a * a);
+          out.push({ p, w: k < K / 2 ? wPrev : w });
+        }
+      }
+      return out;
+    };
+    // Extrude a rounded outline between two heights with smooth normals.
+    // Flat ring facing up between two offsets (tops of bases and bands).
+    const cap = (ring, closed, r, offIn, offOut, col, pickFn) => {
+      const n = ring.length;
+      const norms = ringNormals(ring, closed);
+      const pt = (i, off) => at(ring[i].p.clone().normalize(), r).addScaledVector(norms[i], off);
+      const last = closed ? n : n - 1;
+      for (let i = 0; i < last; i++) {
+        const j = (i + 1) % n;
+        quad(out.wall, pt(i, offIn), pt(i, offOut), pt(j, offOut), pt(j, offIn), col, pickFn(ring[i].w));
+      }
+    };
+    const ringNormals = (ring, closed) => {
+      const n = ring.length;
+      const norms = [];
+      const e = new THREE.Vector3();
+      for (let i = 0; i < n; i++) {
+        const nn = new THREE.Vector3();
+        for (const j of [i - 1, i]) {
+          if (!closed && (j < 0 || j >= n - 1)) continue;
+          const a = ring[(j + n) % n].p, b = ring[(j + 1) % n].p;
+          e.subVectors(b, a);
+          nn.add(e.clone().cross(cur.up).normalize());
+        }
+        norms.push(nn.normalize());
+      }
+      return norms;
+    };
+    const extrude = (ring, closed, rA, rB, colA, colB, off, pickFn) => {
+      const n = ring.length;
+      const norms = [];
+      const e = new THREE.Vector3();
+      for (let i = 0; i < n; i++) {
+        const nn = new THREE.Vector3();
+        for (const j of [i - 1, i]) {
+          if (!closed && (j < 0 || j >= n - 1)) continue;
+          const a = ring[(j + n) % n].p, b = ring[(j + 1) % n].p;
+          e.subVectors(b, a);
+          nn.add(e.clone().cross(cur.up).normalize());
+        }
+        norms.push(nn.normalize());
+      }
+      const pt = (i, r) => {
+        const d = ring[i].p.clone().normalize();
+        return at(d, r).addScaledVector(norms[i], off);
+      };
+      const last = closed ? n : n - 1;
+      for (let i = 0; i < last; i++) {
+        const j = (i + 1) % n;
+        const w = ring[i].w;
+        const cA = typeof colA === 'function' ? colA(w) : colA;
+        const cB = typeof colB === 'function' ? colB(w) : colB;
+        const quadPts = [pt(i, rA), pt(j, rA), pt(j, rB), pt(i, rB)];
+        const qn = [norms[i], norms[j], norms[j], norms[i]];
+        const qc = [cA, cA, cB, cB];
+        const pick = pickFn(w);
+        for (const [x, y, z] of [
+          [0, 1, 2],
+          [0, 2, 3],
+        ]) {
+          for (const k of [x, y, z]) {
+            const q = quadPts[k];
+            out.smooth.pos.push(q.x, q.y, q.z);
+            out.smooth.nrm.push(qn[k].x, qn[k].y, qn[k].z);
+            out.smooth.col.push(qc[k].r, qc[k].g, qc[k].b);
+          }
+          out.smooth.pick.push(pick);
+        }
+      }
+    };
+    for (const lp of loops) {
+      const w0 = lp.walls[0];
+      setCur(w0.k);
+      const D = this.datum.get(w0.k);
+      const L = w0.L;
+      const r0 = D + L * LEVEL_H;
+      const r1 = r0 + LEVEL_H;
+      const ring = roundLoop(lp);
+      const wc = (w) => WALL_COLORS[w.color % WALL_COLORS.length];
+      const foot = (w) => (L === 0 ? wc(w).clone().multiplyScalar(0.84) : wc(w));
+      extrude(ring, lp.closed, r0, r1, foot, wc, 0, (w) => ({ v: w.v, L, add: [w.to, L] }));
+      if (L > 0) {
+        // A rounded trim band at the floor line.
+        const pk = (w) => ({ v: w.v, L, add: [w.to, L] });
+        extrude(ring, lp.closed, r0 - 0.16, r0 + 0.02, TRIM, TRIM, 0.05, pk);
+        cap(ring, lp.closed, r0 + 0.02, 0, 0.05, TRIM, pk);
+      } else {
+        // Stone base, a little proud of the wall.
+        const b0 = base.get(w0.k);
+        extrude(ring, lp.closed, b0, r0 + 0.1, STONE_DARK, STONE, 0.08, (w) => ({ v: w.v, L: 0, add: [w.to, 0] }));
+        cap(ring, lp.closed, r0 + 0.1, 0, 0.08, STONE, (w) => ({ v: w.v, L: 0, add: [w.to, 0] }));
+      }
+    }
+
     for (const w of walls) {
       setCur(w.k);
       const D = this.datum.get(w.k);
@@ -396,15 +605,6 @@ export class Buildings {
           quad(out.wall, e0, e1, liftTo(e1, r0), liftTo(e0, r0), dark, { v: w.v, L: w.L, add: [w.to, w.L] });
         }
       }
-      // Slightly darker at the foot of the ground floor.
-      const footCol = w.L === 0 ? col.clone().multiplyScalar(0.82) : col;
-      quad(out.wall, at(A, r0), at(B, r0), at(B, r1), at(A, r1), [footCol, footCol, col, col], {
-        v: w.v,
-        L: w.L,
-        add: [w.to, w.L],
-      });
-      // A thin trim band under each floor line.
-      if (w.L > 0) panel(out.detail, cdir, r0 - 0.06, len, 0.12, 0.03, TRIM);
 
       const isDoor = w.L === 0 && doorFor.get(clusterOf.get(w.k)) === w.id;
       if (isDoor && len > 1.1) {
@@ -432,15 +632,6 @@ export class Buildings {
             panel(out.detail, cd, wy, 0.3, 1.0, 0.035, sh);
           }
         }
-      }
-      if (w.L === 0) {
-        // Stone base from below the ground up to the floor.
-        const b0 = base.get(w.k);
-        quad(out.wall, at(A, b0), at(B, b0), at(B, r0), at(A, r0), [STONE_DARK, STONE_DARK, STONE, STONE], {
-          v: w.v,
-          L: 0,
-          add: [w.to, 0],
-        });
       }
     }
 
@@ -507,6 +698,12 @@ export class Buildings {
         const rc = roofCol.clone().multiplyScalar(shade);
         tri(out.roof, V, A, C, rc, { v, L, add: [v, L + 1] });
         tri(out.roof, V, C, B, rc, { v, L, add: [v, L + 1] });
+        // Thick roof edge along the eaves.
+        const edgeCol = roofCol.clone().multiplyScalar(0.62);
+        const down = (x) => x.clone().addScaledVector(cur.up, -FASCIA);
+        const lowA = !highA, lowB = !highB, lowC = !highC;
+        if (lowA && lowC) quad(out.roof, C, A, down(A), down(C), edgeCol, { v, L, add: [v, L + 1] });
+        if (lowC && lowB) quad(out.roof, B, C, down(C), down(B), edgeCol, { v, L, add: [v, L + 1] });
       }
       // A chimney on some tops.
       if (hasRoof && hash(v, L, 11) < 0.18) {
@@ -540,7 +737,8 @@ export class Buildings {
       const geo = new THREE.BufferGeometry();
       geo.setAttribute('position', new THREE.Float32BufferAttribute(o.pos, 3));
       if (o.col) geo.setAttribute('color', new THREE.Float32BufferAttribute(o.col, 3));
-      geo.computeVertexNormals();
+      if (o.nrm) geo.setAttribute('normal', new THREE.Float32BufferAttribute(o.nrm, 3));
+      else geo.computeVertexNormals();
       geo.computeBoundingSphere();
       mesh.geometry.dispose();
       mesh.geometry = geo;
@@ -548,6 +746,7 @@ export class Buildings {
     for (const name of Object.keys(out)) set(this.meshes[name], out[name]);
     this.pick.wall = out.wall.pick;
     this.pick.roof = out.roof.pick;
+    this.pick.smooth = out.smooth.pick;
 
     // Colliders: one round post per corner with a ground-floor block.
     for (const k of this.blocks.keys()) {
@@ -564,7 +763,7 @@ export class Buildings {
   // Ray against walls and roofs. Returns {dist, v, L, add} or null.
   raycast(raycaster) {
     let best = null;
-    for (const name of ['wall', 'roof']) {
+    for (const name of ['smooth', 'wall', 'roof']) {
       const hit = raycaster.intersectObject(this.meshes[name], false)[0];
       if (hit && (!best || hit.distance < best.dist)) {
         const info = this.pick[name][hit.faceIndex];
