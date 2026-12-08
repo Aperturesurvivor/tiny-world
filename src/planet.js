@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import { mergeVertices } from 'three/addons/utils/BufferGeometryUtils.js';
 import { fbm, mulberry32 } from './noise.js';
+import { addWind } from './wind.js';
 
 export const RADIUS = 140;
 export const SEA = 0; // sea level, as height above RADIUS
@@ -53,6 +54,7 @@ const MEADOW = new THREE.Color('#b2b35a');
 const ROCK = new THREE.Color('#7b7368');
 const ROCK_DARK = new THREE.Color('#544e48');
 const SNOW = new THREE.Color('#f2f0ea');
+const FOREST_FLOOR = new THREE.Color('#3f6330');
 
 export function buildTerrain() {
   let geo = new THREE.IcosahedronGeometry(1, 128);
@@ -92,10 +94,12 @@ export function buildTerrain() {
     } else {
       col.copy(GRASS_A).lerp(GRASS_B, patch);
       col.lerp(MEADOW, THREE.MathUtils.smoothstep(patch, 0.68, 0.9) * 0.7);
-      const sandBlend = 1 - THREE.MathUtils.smoothstep(h, SEA + 1.1, SEA + 2.0);
+      const forest = fbm(v.x * 4.5 + 2, v.y * 4.5, v.z * 4.5, 3, 71);
+      col.lerp(FOREST_FLOOR, THREE.MathUtils.smoothstep(forest, -0.02, 0.12) * 0.55);
+      const sandBlend = 1 - THREE.MathUtils.smoothstep(h, SEA + 1.0, SEA + 2.4);
       col.lerp(SAND, sandBlend);
     }
-    const rockiness = 1 - THREE.MathUtils.smoothstep(slope, 0.78, 0.9);
+    const rockiness = 1 - THREE.MathUtils.smoothstep(slope + (patch - 0.5) * 0.06, 0.72, 0.93);
     const high = THREE.MathUtils.smoothstep(h, 14, 22);
     tmp.copy(ROCK).lerp(ROCK_DARK, grain);
     col.lerp(tmp, Math.max(rockiness, high * 0.85));
@@ -147,23 +151,28 @@ export function buildScatter(seed = 7, clearDir = null, clearMeters = 7) {
   const m = new THREE.Matrix4();
   const s = new THREE.Vector3();
 
-  // Trees: trunk + three stacked cones, shared instance matrices.
-  const trunkGeo = new THREE.CylinderGeometry(0.16, 0.26, 2.2, 6).translate(0, 1.1, 0);
-  const crownGeo = mergeCones();
-  const treeCount = 1400;
-  const trunks = new THREE.InstancedMesh(
-    trunkGeo,
-    new THREE.MeshStandardMaterial({ color: '#5b4130', roughness: 1 }),
-    treeCount,
-  );
-  const crowns = new THREE.InstancedMesh(
-    crownGeo,
-    new THREE.MeshStandardMaterial({ color: '#ffffff', roughness: 0.9, flatShading: true }),
-    treeCount,
-  );
-  const crownColor = new THREE.Color();
   let placed = 0;
-  for (let tries = 0; placed < treeCount && tries < 60000; tries++) {
+  // Trees: pines up high and in dense forest, round leafy trees in the low
+  // meadows (some in autumn colours), bushes along forest edges.
+  const trunkMat = new THREE.MeshStandardMaterial({ color: '#5b4130', roughness: 1 });
+  const pineCount = 1300;
+  const roundCount = 700;
+  const pineTrunks = new THREE.InstancedMesh(
+    new THREE.CylinderGeometry(0.16, 0.26, 2.2, 6).translate(0, 1.1, 0), trunkMat, pineCount);
+  const pineCrowns = new THREE.InstancedMesh(
+    mergeCones(),
+    addWind(new THREE.MeshStandardMaterial({ color: '#ffffff', roughness: 0.9, flatShading: true }), { amp: 0.09, height: 5 }),
+    pineCount);
+  const roundTrunks = new THREE.InstancedMesh(
+    new THREE.CylinderGeometry(0.13, 0.22, 2.6, 6).translate(0, 1.3, 0), trunkMat, roundCount);
+  const roundCrowns = new THREE.InstancedMesh(
+    blobGeometry([[0, 3.3, 0, 1.35], [0.75, 2.9, 0.3, 0.95], [-0.7, 3.0, -0.35, 1.0], [0.1, 4.05, -0.1, 0.9]], 5),
+    addWind(new THREE.MeshStandardMaterial({ color: '#ffffff', roughness: 0.9, flatShading: true }), { amp: 0.1, height: 4.5 }),
+    roundCount);
+  const crownColor = new THREE.Color();
+  let pines = 0;
+  let rounds = 0;
+  for (let tries = 0; (pines < pineCount || rounds < roundCount) && tries < 90000; tries++) {
     randomDir(rand, d);
     if (blocked(d)) continue;
     const h = terrainHeight(d);
@@ -172,23 +181,64 @@ export function buildScatter(seed = 7, clearDir = null, clearMeters = 7) {
     if (forest < 0.02 && rand() > 0.04) continue;
     surfaceNormal(d, n);
     if (n.dot(d) < 0.9) continue;
+    const kind = fbm(d.x * 7 - 5, d.y * 7, d.z * 7 + 1, 2, 81) + (h - 7) * 0.05;
+    const round = kind < -0.02;
     const sc = 0.75 + rand() * 0.9;
     s.set(sc, sc * (0.85 + rand() * 0.4), sc);
     placeOnSurface(d, 0.15, s, rand() * Math.PI * 2, m);
-    trunks.setMatrixAt(placed, m);
-    crowns.setMatrixAt(placed, m);
-    crownColor.setHSL(0.27 + rand() * 0.07, 0.45 + rand() * 0.15, 0.2 + rand() * 0.08);
-    crowns.setColorAt(placed, crownColor);
+    if (round) {
+      if (rounds >= roundCount) continue;
+      roundTrunks.setMatrixAt(rounds, m);
+      roundCrowns.setMatrixAt(rounds, m);
+      if (rand() < 0.14) crownColor.setHSL(0.07 + rand() * 0.06, 0.65, 0.42 + rand() * 0.08);
+      else crownColor.setHSL(0.22 + rand() * 0.07, 0.45 + rand() * 0.15, 0.28 + rand() * 0.08);
+      roundCrowns.setColorAt(rounds, crownColor);
+      rounds++;
+    } else {
+      if (pines >= pineCount) continue;
+      pineTrunks.setMatrixAt(pines, m);
+      pineCrowns.setMatrixAt(pines, m);
+      crownColor.setHSL(0.27 + rand() * 0.07, 0.45 + rand() * 0.15, 0.2 + rand() * 0.08);
+      pineCrowns.setColorAt(pines, crownColor);
+      pines++;
+    }
     colliders.push({ kind: 'tree', p: d.clone().multiplyScalar(surfaceRadius(d)), r: 0.28 * sc });
-    placed++;
   }
-  trunks.count = placed;
-  crowns.count = placed;
-  for (const mesh of [trunks, crowns]) {
+  pineTrunks.count = pineCrowns.count = pines;
+  roundTrunks.count = roundCrowns.count = rounds;
+  for (const mesh of [pineTrunks, pineCrowns, roundTrunks, roundCrowns]) {
     mesh.castShadow = true;
     mesh.receiveShadow = true;
     group.add(mesh);
   }
+
+  const bushCount = 1400;
+  const bushes = new THREE.InstancedMesh(
+    blobGeometry([[0, 0.45, 0, 0.6], [0.45, 0.35, 0.15, 0.45], [-0.4, 0.38, -0.2, 0.5]], 9),
+    addWind(new THREE.MeshStandardMaterial({ color: '#ffffff', roughness: 0.95, flatShading: true }), { amp: 0.04, height: 1 }),
+    bushCount);
+  placed = 0;
+  for (let tries = 0; placed < bushCount && tries < 40000; tries++) {
+    randomDir(rand, d);
+    if (blocked(d)) continue;
+    const h = terrainHeight(d);
+    if (h < SEA + 1.6 || h > 16) continue;
+    const forest = fbm(d.x * 4.5 + 2, d.y * 4.5, d.z * 4.5, 3, 71);
+    if (Math.abs(forest - 0.02) > 0.09 && rand() > 0.15) continue;
+    surfaceNormal(d, n);
+    if (n.dot(d) < 0.85) continue;
+    const sc = 0.6 + rand() * 0.8;
+    s.set(sc, sc * (0.7 + rand() * 0.4), sc);
+    placeOnSurface(d, 0.1, s, rand() * Math.PI * 2, m);
+    bushes.setMatrixAt(placed, m);
+    crownColor.setHSL(0.24 + rand() * 0.07, 0.4 + rand() * 0.15, 0.22 + rand() * 0.08);
+    bushes.setColorAt(placed, crownColor);
+    placed++;
+  }
+  bushes.count = placed;
+  bushes.castShadow = true;
+  bushes.receiveShadow = true;
+  group.add(bushes);
 
   // Rocks
   const rockCount = 700;
@@ -230,27 +280,27 @@ export function buildScatter(seed = 7, clearDir = null, clearMeters = 7) {
   rocks.receiveShadow = true;
   group.add(rocks);
 
-  // Grass tufts
-  const tuftCount = 16000;
+  // Grass tufts: dense, darker at the base, bending in the wind.
+  const tuftCount = 46000;
   const tufts = new THREE.InstancedMesh(
     tuftGeometry(),
-    new THREE.MeshStandardMaterial({ color: '#ffffff', roughness: 1 }),
+    addWind(new THREE.MeshStandardMaterial({ color: '#ffffff', roughness: 1 }), { amp: 0.16, height: 0.55, tint: true }),
     tuftCount,
   );
   const tuftColor = new THREE.Color();
   placed = 0;
-  for (let tries = 0; placed < tuftCount && tries < 120000; tries++) {
+  for (let tries = 0; placed < tuftCount && tries < 260000; tries++) {
     randomDir(rand, d);
     if (blocked(d)) continue;
     const h = terrainHeight(d);
-    if (h < SEA + 1.6 || h > 16) continue;
+    if (h < SEA + 1.5 || h > 17) continue;
     surfaceNormal(d, n);
-    if (n.dot(d) < 0.9) continue;
-    const sc = 0.5 + rand() * 0.8;
-    s.set(sc, sc * (0.7 + rand() * 0.8), sc);
-    placeOnSurface(d, 0.05, s, rand() * Math.PI * 2, m);
+    if (n.dot(d) < 0.88) continue;
+    const sc = 0.45 + rand() * 0.75;
+    s.set(sc, sc * (0.7 + rand() * 0.9), sc);
+    placeOnSurface(d, 0.04, s, rand() * Math.PI * 2, m);
     tufts.setMatrixAt(placed, m);
-    tuftColor.setHSL(0.21 + rand() * 0.07, 0.55, 0.36 + rand() * 0.14);
+    tuftColor.setHSL(0.22 + rand() * 0.07, 0.55 + rand() * 0.12, 0.3 + rand() * 0.12);
     tufts.setColorAt(placed, tuftColor);
     placed++;
   }
@@ -258,7 +308,78 @@ export function buildScatter(seed = 7, clearDir = null, clearMeters = 7) {
   tufts.receiveShadow = true;
   group.add(tufts);
 
+  // Flowers in small meadow patches.
+  const flowerCount = 4200;
+  const stemMat = addWind(new THREE.MeshStandardMaterial({ color: '#5f8a3a', roughness: 1 }), { amp: 0.08, height: 0.36 });
+  const headMat = addWind(new THREE.MeshStandardMaterial({ color: '#ffffff', roughness: 0.8, flatShading: true }), { amp: 0.08, height: 0.36 });
+  const stems = new THREE.InstancedMesh(new THREE.CylinderGeometry(0.008, 0.012, 0.34, 3).translate(0, 0.17, 0), stemMat, flowerCount);
+  const heads = new THREE.InstancedMesh(new THREE.IcosahedronGeometry(0.055, 0).scale(1, 0.6, 1).translate(0, 0.35, 0), headMat, flowerCount);
+  const palette = ['#f6f2e6', '#f4c94a', '#a184d8', '#e8746e', '#f6f2e6', '#f0a6c4'].map((c) => new THREE.Color(c));
+  const centre = new THREE.Vector3();
+  const ta = new THREE.Vector3();
+  const tb = new THREE.Vector3();
+  placed = 0;
+  for (let tries = 0; placed < flowerCount && tries < 30000; tries++) {
+    randomDir(rand, centre);
+    if (blocked(centre)) continue;
+    const h = terrainHeight(centre);
+    if (h < SEA + 1.8 || h > 12) continue;
+    const meadow = fbm(centre.x * 9, centre.y * 9, centre.z * 9, 3, 51);
+    if (meadow < 0.08) continue;
+    const forest = fbm(centre.x * 4.5 + 2, centre.y * 4.5, centre.z * 4.5, 3, 71);
+    if (forest > 0.05) continue;
+    tangentBasis(centre, ta, tb);
+    const col = palette[Math.floor(rand() * palette.length)];
+    const count = 5 + Math.floor(rand() * 12);
+    for (let k = 0; k < count && placed < flowerCount; k++) {
+      const r = Math.sqrt(rand()) * 2.2 / RADIUS;
+      const ang = rand() * Math.PI * 2;
+      d.copy(centre).addScaledVector(ta, Math.cos(ang) * r).addScaledVector(tb, Math.sin(ang) * r).normalize();
+      const sc = 0.7 + rand() * 0.7;
+      s.set(sc, sc * (0.8 + rand() * 0.5), sc);
+      placeOnSurface(d, 0.02, s, rand() * Math.PI * 2, m);
+      stems.setMatrixAt(placed, m);
+      heads.setMatrixAt(placed, m);
+      heads.setColorAt(placed, col);
+      placed++;
+    }
+  }
+  stems.count = heads.count = placed;
+  stems.receiveShadow = heads.receiveShadow = true;
+  group.add(stems, heads);
+
   return { group, colliders };
+}
+
+function blobGeometry(blobs, seed) {
+  const rand = mulberry32(seed);
+  const parts = blobs.map(([x, y, z, r]) => {
+    const g = new THREE.IcosahedronGeometry(r, 1);
+    const p = g.attributes.position;
+    const v = new THREE.Vector3();
+    for (let i = 0; i < p.count; i++) {
+      v.fromBufferAttribute(p, i);
+      p.setXYZ(i, v.x, v.y * 0.85, v.z);
+    }
+    return g.translate(x, y, z);
+  });
+  const merged = mergeGeometriesSimple(parts);
+  // Small random dents so the blobs read as foliage, not spheres.
+  const p = merged.attributes.position;
+  const v = new THREE.Vector3();
+  const seen = new Map();
+  for (let i = 0; i < p.count; i++) {
+    v.fromBufferAttribute(p, i);
+    const key = `${v.x.toFixed(3)},${v.y.toFixed(3)},${v.z.toFixed(3)}`;
+    let k = seen.get(key);
+    if (k === undefined) {
+      k = 0.9 + rand() * 0.2;
+      seen.set(key, k);
+    }
+    p.setXYZ(i, v.x * k, v.y * (0.95 + (k - 0.9) * 0.5), v.z * k);
+  }
+  merged.computeVertexNormals();
+  return merged;
 }
 
 function mergeCones() {
@@ -308,18 +429,18 @@ function jitteredRock() {
   return geo;
 }
 
-function tuftGeometry() {
+export function tuftGeometry() {
   // Three crossed blades.
   const blades = [];
-  for (let i = 0; i < 3; i++) {
+  for (let i = 0; i < 4; i++) {
     const g = new THREE.BufferGeometry();
-    const w = 0.09;
+    const w = 0.07;
     g.setAttribute(
       'position',
       new THREE.BufferAttribute(new Float32Array([-w, 0, 0, w, 0, 0, 0.03, 0.55, 0]), 3),
     );
-    g.rotateY((i / 3) * Math.PI);
-    g.rotateZ((i - 1) * 0.25);
+    g.rotateY((i / 4) * Math.PI + i * 0.3);
+    g.rotateZ((i - 1.5) * 0.2);
     blades.push(g);
   }
   // Add each blade again with reversed winding so both sides are front faces

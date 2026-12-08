@@ -159,7 +159,7 @@ export function buildWater() {
         lit = mix(lit, uSkyColor, fres * 0.18);
         lit += uSunColor * spec;
 
-        vec3 foamCol = vec3(0.96, 0.98, 1.0) * (uAmbient * 1.4 + uSunColor * 0.85);
+        vec3 foamCol = vec3(0.96, 0.98, 1.0) * min(uAmbient * 1.2 + uSunColor * 0.7, vec3(1.05));
         lit = mix(lit, foamCol, foam);
 
         float alpha = mix(0.62, 0.96, smoothstep(0.0, 2.5, depth));

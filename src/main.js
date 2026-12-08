@@ -13,6 +13,8 @@ import { Player } from './player.js';
 import { buildWater, waterRadius } from './water.js';
 import { mulberry32 } from './noise.js';
 import { buildClouds } from './clouds.js';
+import { wind } from './wind.js';
+import { GrassField } from './grassfield.js';
 import { EffectComposer } from 'three/addons/postprocessing/EffectComposer.js';
 import { RenderPass } from 'three/addons/postprocessing/RenderPass.js';
 import { UnrealBloomPass } from 'three/addons/postprocessing/UnrealBloomPass.js';
@@ -55,6 +57,9 @@ scene.add(scatter);
 const fire = buildCampfire(fireDir);
 scene.add(fire.group);
 colliders.push({ kind: 'tree', p: fireDir.clone().multiplyScalar(surfaceRadius(fireDir)), r: 0.6 });
+
+const grassField = new GrassField(fireDir, 1.4);
+scene.add(grassField.mesh);
 
 const clouds = buildClouds();
 scene.add(clouds.group);
@@ -314,8 +319,10 @@ function frame() {
 
 function step(dt) {
   waterTime += dt;
+  wind.uTime.value += dt;
   player.waterTime = waterTime;
   player.update(dt);
+  grassField.update(player.pos);
   updateSky(dt);
   fire.update(dt);
   clouds.group.rotateOnAxis(axis, dt * 0.004);
@@ -330,6 +337,7 @@ window.__world = {
   scene,
   renderer,
   bloom,
+  grassField,
   step,
   setTime: (a) => (dayAngle = a),
   get time() {
