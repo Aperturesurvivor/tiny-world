@@ -22,7 +22,7 @@ const COL = {
   pathA: C('#e2cb9a'),
   pathB: C('#cdae7b'),
   cobble: C('#b89c70'),
-  grout: C('#9c8f78'),
+  grout: C('#857a66'),
   pave: C('#d9ccb0'),
   paveB: C('#c4b494'),
   stone: C('#d8ccb2'),
@@ -185,7 +185,19 @@ export class Village {
       cobble: new THREE.MeshStandardMaterial({ roughness: 0.9, flatShading: true }),
       flow: new THREE.MeshStandardMaterial({ map: flowTexture(), roughness: 0.25, polygonOffset: true, polygonOffsetFactor: -3, polygonOffsetUnits: -3 }),
       pool: new THREE.MeshStandardMaterial({ color: '#58aed6', roughness: 0.2 }),
+      stream: null,
     };
+    // Fountain streams: pale and see-through, same moving texture.
+    this.mats.stream = new THREE.MeshStandardMaterial({
+      map: this.mats.flow.map,
+      color: '#d8f2ff',
+      roughness: 0.15,
+      transparent: true,
+      opacity: 0.72,
+      depthWrite: false,
+      emissive: '#3a6f88',
+      emissiveIntensity: 0.25,
+    });
     this.time = 0;
   }
 
@@ -390,13 +402,30 @@ export class Village {
         let hw = rt.w / 2;
         if (track) hw *= 1 + 0.14 * Math.sin(i * 0.37 + ri * 2.1);
         if (rt.kind === 'spur') hw *= Math.min(1, 0.8 + i / 20);
+        // Town streets are paved up to the house walls (where a house stands
+        // within 4.5 m); elsewhere they keep their width.
+        let hwL = hw, hwR = hw;
+        if (rt.kind === 'main' || rt.kind === 'lane') {
+          const reach = (sgn) => {
+            for (let o = hw + 0.2; o <= hw + 4.6; o += 0.2) {
+              const q = d.clone().addScaledVector(side, (sgn * o) / RADIUS).normalize();
+              if (this.inBuilding(q, 0)) return Math.max(hw, o - 0.15);
+            }
+            return hw;
+          };
+          hwL = reach(-1);
+          hwR = reach(1);
+        }
         const row = [];
         for (const f of [-1, -0.55, 0, 0.55, 1]) {
           const jag = track && Math.abs(f) === 1 ? (hash(ri, i, f + 2) - 0.5) * 0.22 : 0;
-          row.push(d.clone().addScaledVector(side, (f * (hw + jag)) / RADIUS).normalize());
+          const ext = f < 0 ? hwL : f > 0 ? hwR : hw;
+          row.push(d.clone().addScaledVector(side, (f * (ext + jag)) / RADIUS).normalize());
         }
         rows.push(row);
         this.markMask(d, hw);
+        if (hwL > hw) this.markMask(d.clone().addScaledVector(side, -(hw + hwL) / 2 / RADIUS).normalize(), (hwL - hw) / 2 + 0.2);
+        if (hwR > hw) this.markMask(d.clone().addScaledVector(side, (hw + hwR) / 2 / RADIUS).normalize(), (hwR - hw) / 2 + 0.2);
         if (track) {
           // Stones along the edges.
           if (hash(ri, i, 7) < 0.07) {
@@ -407,9 +436,11 @@ export class Village {
           }
         } else if (rt.kind === 'main') {
           // Cobbles across the street.
-          for (let o = -hw + 0.16; o <= hw - 0.15; o += 0.3) {
-            const q = d.clone().addScaledVector(side, (o + (i & 1) * 0.15) / RADIUS).normalize();
-            this.addCobble(q, tang, ri * 977 + i * 31 + Math.round(o * 10));
+          // (setts in rows across the street, each row shifted half a stone)
+          const SW = 0.27;
+          for (let o = -hwL + 0.12 + (i & 1) * SW * 0.5; o <= hwR - 0.12; o += SW) {
+            const q = d.clone().addScaledVector(side, o / RADIUS).normalize();
+            this.addCobble(q, tang, ri * 977 + i * 31 + Math.round(o * 10), 0.32, SW - 0.025);
           }
         } else if (rt.kind === 'alley') {
           // Steps: a stone lip for every 0.2 m of climb.
@@ -426,24 +457,27 @@ export class Village {
   }
 
   // One cobble (instanced later); skips spots that already have one.
-  addCobble(q, hint, seed) {
+  // A stone sett: size along the hint (a) and across it (b), in metres.
+  addCobble(q, hint, seed, a = 0.27, b = 0.24, force = false) {
     const S = 0.27 / RADIUS;
     const k = Math.floor(q.x / S) + "," + Math.floor(q.y / S) + "," + Math.floor(q.z / S);
-    if (this.cobbleCells.has(k)) return;
+    if (!force && this.cobbleCells.has(k)) return;
     for (const n of this.channelPts || []) if (n.distanceTo(q) * RADIUS < 0.32) return;
     this.cobbleCells.add(k);
-    this.cobbles.push([q.clone(), hint.clone(), seed]);
+    this.cobbles.push([q.clone(), hint.clone(), seed, a, b]);
   }
   buildCobbles() {
-    const cob = new THREE.CylinderGeometry(1, 0.85, 1, 6).translate(0, 0.5, 0);
+    // Setts: low boxes with a bevelled top.
+    const cob = new THREE.CylinderGeometry(Math.SQRT1_2 * 0.9, Math.SQRT1_2, 1, 4, 1).rotateY(Math.PI / 4).translate(0, 0.5, 0).toNonIndexed();
+    cob.computeVertexNormals();
     const list = this.cobbles;
     const cm = new THREE.InstancedMesh(cob, this.mats.cobble, Math.max(1, list.length));
-    const tone = [C('#d9ccb0'), C('#c9b996'), C('#e2d7c0'), C('#bcae90'), C('#cfc3a6')];
+    const tone = [C('#d3c6aa'), C('#c2b393'), C('#ddd2bb'), C('#b5a78a'), C('#cbbfa3'), C('#a99b80')];
     const m = new THREE.Matrix4();
-    for (const [j, [q, hint0, s]] of list.entries()) {
-      const sz = 0.13 + hash(s, 3) * 0.02;
-      const hint = hint0.clone().applyAxisAngle(q, hash(s, 4) * 3);
-      frameAt(q, hint, groundR(q) - 0.02, sz, 0.08 + hash(s, 5) * 0.025, sz, m);
+    for (const [j, [q, hint0, s, a, b]] of list.entries()) {
+      const hint = hint0.clone().applyAxisAngle(q, (hash(s, 4) - 0.5) * 0.12);
+      const k = 0.97 + hash(s, 3) * 0.03;
+      frameAt(q, hint, groundR(q) - 0.025, a * k, 0.06 + hash(s, 5) * 0.02, b * k, m);
       cm.setMatrixAt(j, m);
       cm.setColorAt(j, tone[Math.floor(hash(s, 6) * tone.length)]);
     }
@@ -585,18 +619,75 @@ export class Village {
     fm.receiveShadow = true;
     this.group.add(fm);
 
-    // Cobbles over the oval (hex pattern, grout between).
-    const SP = 0.3;
-    const N = Math.ceil((Math.max(pz.rx, pz.ry) + 2) / SP);
-    for (let iy = -N; iy <= N; iy++)
-      for (let ix = -N; ix <= N; ix++) {
-        const x = (ix + (iy & 1) * 0.5) * SP + (hash(ix, iy, 1) - 0.5) * 0.05;
-        const y = iy * SP * 0.866 + (hash(ix, iy, 2) - 0.5) * 0.05;
-        const rr = Math.hypot(x, y);
-        if (rr < BASIN + 0.1 || rr > rimR(Math.atan2(y, x)) - 0.12) continue;
-        const q = c.clone().addScaledVector(e1, x / RADIUS).addScaledVector(e2, y / RADIUS).normalize();
-        this.addCobble(q, e1, 50000 + iy * 211 + ix);
+    // Setts in rings around the fountain (fan pattern), a band of pale
+    // slabs around the basin, and a kerb of long slabs at the edge.
+    const STEP = 0.25;
+    let seed = 50000;
+    for (let rho = BASIN + 0.75; rho < Math.max(pz.rx, pz.ry) * 1.6; rho += STEP) {
+      const n = Math.floor((Math.PI * 2 * rho) / 0.27);
+      const off = ((rho / STEP) | 0) % 2 ? 0.5 : 0;
+      for (let k = 0; k < n; k++) {
+        const a = ((k + off) / n) * Math.PI * 2;
+        if (rho > rimR(a) - 0.42) continue;
+        this.addCobble(at(a, rho), tangent(a), seed++, (Math.PI * 2 * rho) / n - 0.025, STEP - 0.025, true);
       }
+    }
+    for (const [rho, w, col] of [[BASIN + 0.42, 0.42, 0]]) {
+      const n = Math.floor((Math.PI * 2 * rho) / 0.6);
+      for (let k = 0; k < n; k++) {
+        const a = (k / n) * Math.PI * 2;
+        this.flat.add(G.box, frameAt(at(a, rho), tangent(a), groundR(at(a, rho)) - 0.08, (Math.PI * 2 * rho) / n - 0.03, 0.12, w), k % 2 ? COL.stone : C('#e6dcc6'));
+      }
+    }
+    // Past the edge: paving reaches out to the houses (up to 4.5 m).
+    const EXT = SEG * 2;
+    const ext = [];
+    for (let k = 0; k <= EXT; k++) {
+      const a = (k / EXT) * Math.PI * 2;
+      let e = 0;
+      for (let o = 0.2; o <= 4.5; o += 0.2) {
+        if (this.inBuilding(at(a, rimR(a) + o), 0)) {
+          e = Math.max(0, o - 0.15);
+          break;
+        }
+      }
+      ext.push(e);
+    }
+    // Smooth, but never past a house.
+    const extS = ext.map((e, k) => (e === 0 ? 0 : Math.min(e, Math.max(ext[(k + EXT - 1) % EXT], ext[(k + 1) % EXT], e * 0.6))));
+    const ePt = (k, f) => {
+      const a = (k / EXT) * Math.PI * 2;
+      return at(a, rimR(a) - 0.05 + f * extS[k % EXT]);
+    };
+    for (let k = 0; k < EXT; k++) {
+      if (extS[k] === 0 && extS[(k + 1) % EXT] === 0) continue;
+      for (let j = 0; j < 3; j++) {
+        const f0 = j / 3, f1 = (j + 1) / 3;
+        for (const q of [ePt(k, f0), ePt(k, f1), ePt(k + 1, f1), ePt(k, f0), ePt(k + 1, f1), ePt(k + 1, f0)]) vtx(q);
+      }
+      const a = ((k + 0.5) / EXT) * Math.PI * 2;
+      const em = (extS[k] + extS[(k + 1) % EXT]) / 2;
+      if (em > 0.3) this.markMask(at(a, rimR(a) + em / 2), em / 2 + 0.3);
+    }
+    for (let o = 0.15; o < 4.5; o += STEP) {
+      let a = (o / STEP) % 2 ? 0.07 : 0;
+      while (a < Math.PI * 2) {
+        const rr = rimR(a) + o;
+        const da = 0.27 / rr;
+        const k = Math.round((a / (Math.PI * 2)) * EXT) % EXT;
+        if (o < extS[k] - 0.12) this.addCobble(at(a, rr), tangent(a), seed++, 0.27 - 0.025, STEP - 0.025, true);
+        a += da;
+      }
+    }
+    for (let k = 0; k < SEG * 2; k++) {
+      const a = ((k + 0.5) / (SEG * 2)) * Math.PI * 2;
+      const rr = rimR(a) - 0.2;
+      const q = at(a, rr);
+      const [x, y] = L.loc(q);
+      if (PLAN.streets.some((st) => distToLine(x, y, st.pts).d < st.w / 2 - 0.2)) continue;
+      const len = (Math.PI * 2 * rr) / (SEG * 2) * 1.02;
+      this.flat.add(G.box, frameAt(q, tangent(a), groundR(q) - 0.06, len - 0.04, 0.12, 0.36), k % 3 ? C('#d9ceb6') : COL.stone);
+    }
 
     // The fountain: a round basin, a pedestal, a bowl, water falling.
     const ringN = 18;
@@ -621,15 +712,30 @@ export class Village {
     this.group.add(bowlPool);
     this.flat.add(G.cyl, frameAt(c, e1, r + 1.5, 0.09, 0.55, 0.09), stoneW);
     this.smooth.add(G.ball, frameAt(c, e1, r + 2.1, 0.13, 0.13, 0.13), stoneW);
-    // Falling water: a jet from the top, and streams from the bowl edge.
-    const jet = new THREE.CylinderGeometry(0.035, 0.06, 1, 6, 1, true).translate(0, 0.5, 0);
-    const stream = new THREE.CylinderGeometry(0.035, 0.05, 1, 5, 1, true).translate(0, 0.5, 0);
-    const pours = [[jet, frameAt(c, e1, r + 1.52, 1, 0.55, 1)]];
-    for (let k = 0; k < 8; k++) pours.push([stream, frameAt(at((k / 8) * Math.PI * 2, 0.9), e1, r + 0.42, 1, 1.1, 1)]);
-    for (const [geo, m2] of pours) {
-      const w = new THREE.Mesh(geo, this.mats.flow);
-      w.applyMatrix4(m2);
+    // Water: arcs from the top into the bowl, and from the bowl lip down
+    // into the basin. Tubes along curves, the flow texture runs along them.
+    const arcTube = (pts, rad) => {
+      const curve = new THREE.CatmullRomCurve3(pts);
+      const geo = new THREE.TubeGeometry(curve, 14, rad, 6, false);
+      const len = curve.getLength();
+      const uv = geo.attributes.uv;
+      for (let j = 0; j < uv.count; j++) uv.setXY(j, uv.getY(j), -uv.getX(j) * len * 0.8);
+      const w = new THREE.Mesh(geo, this.mats.stream);
       this.group.add(w);
+    };
+    const fp = (a, rr, h) => at(a, rr).multiplyScalar(r + h);
+    const topH = 2.12;
+    // A short jet up from the top ball.
+    arcTube([fp(0, 0, topH), fp(0, 0.001, topH + 0.25), fp(0, 0.002, topH + 0.4)], 0.03);
+    for (let k = 0; k < 6; k++) {
+      const a = (k / 6) * Math.PI * 2 + 0.3;
+      // From the top, out and down into the bowl.
+      arcTube([fp(a, 0.02, topH + 0.36), fp(a, 0.22, topH + 0.42), fp(a, 0.45, topH + 0.1), fp(a, 0.6, 1.55)], 0.016);
+    }
+    for (let k = 0; k < 8; k++) {
+      const a = (k / 8) * Math.PI * 2;
+      // Over the bowl lip and down into the basin.
+      arcTube([fp(a, 0.8, 1.58), fp(a, 0.92, 1.56), fp(a, 1.05, 1.1), fp(a, 1.12, 0.44)], 0.022);
     }
     this.colliders.push({ kind: 'tree', p: c.clone().multiplyScalar(r), r: BASIN + 0.3 });
     this.spots.push([c.clone(), BASIN + 0.4]);
