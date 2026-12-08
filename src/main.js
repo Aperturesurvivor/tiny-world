@@ -478,105 +478,153 @@ const hudFuelText = document.querySelector('#fuelText');
 const hudSpeed = document.querySelector('#speed');
 const hudBody = document.querySelector('#bodyName');
 let hudT = 0;
-// Thrust gauge: arms light up for each thrust direction (up/down, left/right,
-// and a diagonal "depth" arm for forward/back). The diamond shows which way
-// you drift in view axes: filled when moving forward, hollow when backward.
+// Thrust gauge: a small 3D gizmo in the nearest body's frame, seen through
+// the camera, so it turns as you pitch, roll and yaw. The solid arm points
+// down to the body, the ring is the horizon. Arms light orange with thrust
+// along them; the blue diamond is your drift (front half bright, back dim).
 const gaugeCanvas = document.getElementById('gauge');
 const gctx = gaugeCanvas.getContext('2d');
 const GW = 150;
-const GH = 104;
+const GH = 110;
 gaugeCanvas.width = GW * devicePixelRatio;
 gaugeCanvas.height = GH * devicePixelRatio;
 gctx.scale(devicePixelRatio, devicePixelRatio);
-const gs = { f: 0, r: 0, u: 0, vx: 0, vy: 0, vf: 0, on: 0 };
-const _gLook = new THREE.Vector3();
-const _gRight = new THREE.Vector3();
+const gs = { thrust: new THREE.Vector3(), vel: new THREE.Vector3(), on: 0 };
+const gv = {
+  look: new THREE.Vector3(), right: new THREE.Vector3(), camUp: new THREE.Vector3(),
+  U: new THREE.Vector3(), N: new THREE.Vector3(), E: new THREE.Vector3(), a: new THREE.Vector3(),
+};
+const POLE = new THREE.Vector3(0, 1, 0);
+const POLE2 = new THREE.Vector3(1, 0, 0);
+const GAUGE_THRUST = 7; // m/s^2 that fills an arm
 function drawGauge(dt) {
-  const g = player.gauge;
   const k = 1 - Math.exp(-14 * dt);
-  gs.f += (g.f - gs.f) * k;
-  gs.r += (g.r - gs.r) * k;
-  gs.u += (g.u - gs.u) * k;
+  gs.thrust.lerp(player.thrustVec, k);
+  gs.vel.lerp(player.vel, k);
   gs.on += ((player.jet ? 1 : 0) - gs.on) * (1 - Math.exp(-5 * dt));
-  _gLook.copy(player.forward).multiplyScalar(Math.cos(player.pitch)).addScaledVector(player.up, Math.sin(player.pitch));
-  _gRight.crossVectors(player.forward, player.up).normalize();
-  const camUp = _gRight.clone().cross(_gLook).normalize();
-  const v = player.vel;
-  const vx = v.dot(_gRight);
-  const vy = v.dot(camUp);
-  gs.vf = v.dot(_gLook);
-  gs.vx += (vx - gs.vx) * k;
-  gs.vy += (vy - gs.vy) * k;
+
+  // Camera axes (body frame).
+  const { look, right, camUp, U, N, E, a } = gv;
+  look.copy(player.forward).multiplyScalar(Math.cos(player.pitch)).addScaledVector(player.up, Math.sin(player.pitch));
+  right.crossVectors(player.forward, player.up).normalize();
+  camUp.crossVectors(right, look).normalize();
+  // Body frame at the player: U radial up, N toward the body's north pole, E east.
+  U.copy(player.pos).normalize();
+  N.copy(Math.abs(U.y) > 0.98 ? POLE2 : POLE).addScaledVector(U, -(Math.abs(U.y) > 0.98 ? U.x : U.y)).normalize();
+  E.crossVectors(N, U);
+
+  const cx = GW / 2;
+  const cy = GH / 2;
+  const L = 36;
+  // Project a body-frame direction (scaled by len) to the canvas, with a little perspective.
+  const proj = (v, len = 1) => {
+    const x = v.dot(right) * len;
+    const y = v.dot(camUp) * len;
+    const z = v.dot(look) * len;
+    const s = 1 / (1 + 0.35 * z);
+    return { x: cx + x * L * s, y: cy - y * L * s, z };
+  };
 
   const c = gctx;
   c.clearRect(0, 0, GW, GH);
-  c.globalAlpha = 0.3 + 0.7 * gs.on;
+  c.globalAlpha = 0.35 + 0.65 * gs.on;
   c.shadowColor = 'rgba(0,0,0,0.55)';
   c.shadowBlur = 5;
-  const cx = GW / 2;
-  const cy = GH / 2;
-  const L = 38; // arm length
-  const dx = 0.62 * L; // depth arm direction (up and right)
-  const dy = -0.62 * L * 0.7;
-  const arm = (x, y, amt) => {
-    // dim track
-    c.strokeStyle = 'rgba(243,239,230,0.22)';
-    c.lineWidth = 2;
+  c.lineCap = 'round';
+
+  // Horizon ring.
+  c.beginPath();
+  for (let i = 0; i <= 48; i++) {
+    const t = (i / 48) * Math.PI * 2;
+    a.copy(N).multiplyScalar(Math.cos(t)).addScaledVector(E, Math.sin(t));
+    const q = proj(a, 0.78);
+    if (i === 0) c.moveTo(q.x, q.y);
+    else c.lineTo(q.x, q.y);
+  }
+  c.strokeStyle = 'rgba(243,239,230,0.3)';
+  c.lineWidth = 1;
+  c.stroke();
+
+  // Six arms, far ones first.
+  const arms = [
+    { d: U, s: 1 }, { d: U, s: -1, down: true },
+    { d: N, s: 1, north: true }, { d: N, s: -1 },
+    { d: E, s: 1 }, { d: E, s: -1 },
+  ].map((o) => {
+    a.copy(o.d).multiplyScalar(o.s);
+    const tip = proj(a);
+    const amt = Math.max(0, gs.thrust.dot(a)) / GAUGE_THRUST;
+    return { ...o, tip, amt, z: tip.z };
+  });
+  arms.sort((p, q) => q.z - p.z);
+  const o0 = { x: cx, y: cy };
+  for (const arm of arms) {
+    const fade = 0.55 + 0.45 * (1 - (arm.z + 1) / 2); // away from you = dimmer
+    const from = { x: o0.x + (arm.tip.x - cx) * 0.16, y: o0.y + (arm.tip.y - cy) * 0.16 };
+    c.strokeStyle = arm.down ? `rgba(150,205,140,${0.9 * fade})` : `rgba(243,239,230,${0.4 * fade})`;
+    c.lineWidth = arm.down ? 2.4 : 1.8;
     c.beginPath();
-    c.moveTo(cx + x * 0.18, cy + y * 0.18);
-    c.lineTo(cx + x, cy + y);
+    c.moveTo(from.x, from.y);
+    c.lineTo(arm.tip.x, arm.tip.y);
     c.stroke();
-    // end tick
-    c.beginPath();
-    c.arc(cx + x, cy + y, 1.6, 0, 6.283);
-    c.fillStyle = 'rgba(243,239,230,0.35)';
-    c.fill();
-    if (amt > 0.01) {
-      const a = Math.min(amt, 1);
+    if (arm.amt > 0.02) {
+      const t = 0.16 + 0.84 * Math.min(arm.amt, 1);
       c.strokeStyle = '#ff9a52';
-      c.lineWidth = 3.2;
+      c.lineWidth = 3.4;
       c.beginPath();
-      c.moveTo(cx + x * 0.18, cy + y * 0.18);
-      c.lineTo(cx + x * (0.18 + 0.82 * a), cy + y * (0.18 + 0.82 * a));
+      c.moveTo(from.x, from.y);
+      c.lineTo(cx + (arm.tip.x - cx) * t, cy + (arm.tip.y - cy) * t);
       c.stroke();
     }
-  };
-  arm(0, -L * 0.9, gs.u); // up
-  arm(0, L * 0.9, -gs.u); // down
-  arm(L, 0, gs.r); // right
-  arm(-L, 0, -gs.r); // left
-  c.setLineDash([3, 3]);
-  arm(dx, dy, gs.f); // forward (into the screen)
-  arm(-dx, -dy, -gs.f); // back
-  c.setLineDash([]);
-  // centre
-  c.strokeStyle = 'rgba(243,239,230,0.7)';
+    // Tips: a disc for the body below, a small N, dots for the rest.
+    if (arm.down) {
+      c.beginPath();
+      c.arc(arm.tip.x, arm.tip.y, 4.5, 0, 6.283);
+      c.fillStyle = `rgba(150,205,140,${fade})`;
+      c.fill();
+    } else if (arm.north) {
+      c.fillStyle = `rgba(243,239,230,${0.75 * fade})`;
+      c.font = '600 9px ui-sans-serif, system-ui, sans-serif';
+      c.textAlign = 'center';
+      c.textBaseline = 'middle';
+      c.fillText('N', cx + (arm.tip.x - cx) * 1.22, cy + (arm.tip.y - cy) * 1.22);
+    } else {
+      c.beginPath();
+      c.arc(arm.tip.x, arm.tip.y, 1.6, 0, 6.283);
+      c.fillStyle = `rgba(243,239,230,${0.45 * fade})`;
+      c.fill();
+    }
+  }
+
+  // Centre: you.
+  c.strokeStyle = 'rgba(243,239,230,0.8)';
   c.lineWidth = 1.5;
   c.beginPath();
-  c.arc(cx, cy, 4.5, 0, 6.283);
+  c.arc(cx, cy, 4, 0, 6.283);
   c.stroke();
-  // drift marker
-  const sp = Math.hypot(gs.vx, gs.vy);
+
+  // Drift.
+  const sp = gs.vel.length();
   if (sp > 0.05) {
-    const s = (Math.tanh(sp / 12) * L * 0.95) / sp;
-    const mx = cx + gs.vx * s;
-    const my = cy - gs.vy * s;
+    a.copy(gs.vel).divideScalar(sp);
+    const q = proj(a, Math.tanh(sp / 12) * 0.95);
+    const front = q.z >= 0;
     c.strokeStyle = 'rgba(140,200,255,0.5)';
     c.lineWidth = 1;
     c.beginPath();
     c.moveTo(cx, cy);
-    c.lineTo(mx, my);
+    c.lineTo(q.x, q.y);
     c.stroke();
     c.beginPath();
-    c.moveTo(mx, my - 4.5);
-    c.lineTo(mx + 4.5, my);
-    c.lineTo(mx, my + 4.5);
-    c.lineTo(mx - 4.5, my);
+    c.moveTo(q.x, q.y - 4.5);
+    c.lineTo(q.x + 4.5, q.y);
+    c.lineTo(q.x, q.y + 4.5);
+    c.lineTo(q.x - 4.5, q.y);
     c.closePath();
     c.strokeStyle = '#8cc8ff';
     c.lineWidth = 1.5;
     c.stroke();
-    if (gs.vf >= 0) {
+    if (front) {
       c.fillStyle = '#8cc8ff';
       c.fill();
     }

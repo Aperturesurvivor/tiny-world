@@ -83,8 +83,8 @@ export class Player {
     this.thirdPerson = false;
     this.facing = new THREE.Vector3(0, 0, -1); // body model heading (third person turns to the movement)
     this.thrustDir = { f: 0, r: 0, u: 0 };
-    // For the HUD: thrust in view axes, 0..1 per axis.
-    this.gauge = { f: 0, r: 0, u: 0 };
+    // For the HUD: the jet's thrust (m/s^2) in the body's frame.
+    this.thrustVec = new THREE.Vector3();
     this.fuel = FUEL_MAX;
     this.sinceThrust = 99;
     this.fuelMax = FUEL_MAX;
@@ -186,7 +186,7 @@ export class Player {
     }
     this.thrusting = false;
     this.thrustDir.f = this.thrustDir.r = 0;
-    this.gauge.f = this.gauge.r = this.gauge.u = 0;
+    this.thrustVec.set(0, 0, 0);
 
     let jumped = false;
     if (this.jet) {
@@ -210,10 +210,7 @@ export class Player {
       else this.fuel = Math.max(0, this.fuel - burn * (running ? 1.5 : 1) * dt);
       this.thrusting = _thrust.lengthSq() > 0;
       if (this.thrusting) this.sinceThrust = 0;
-      const side = JET_MOVE * JET_BOOST;
-      this.gauge.f = _thrust.dot(_look) / side;
-      this.gauge.r = _thrust.dot(_right) / side;
-      this.gauge.u = _thrust.dot(up) / JET_UP;
+      this.thrustVec.copy(_thrust);
       this.vel.addScaledVector(_thrust, dt).addScaledVector(radial, -g * dt);
       this.pos.addScaledVector(this.vel, dt);
     } else {

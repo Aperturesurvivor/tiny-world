@@ -91,7 +91,7 @@ body.playing #hud {
 #gauge {
   display: block;
   width: 150px;
-  height: 104px;
+  height: 110px;
   margin-bottom: 6px;
 }
 
