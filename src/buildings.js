@@ -1,0 +1,452 @@
+import * as THREE from 'three';
+import { surfaceRadius } from './planet.js';
+import { SEA_R } from './water.js';
+
+// Blocks sit on grid corners, stacked in levels. Every shape comes from the
+// neighbours (marching squares on the uneven grid):
+// - a corner owns the quarter of each cell around it (corner, edge middle,
+//   centre, edge middle);
+// - a wall stands between a full quarter and an empty one;
+// - roofs rise toward full corners and toward edges shared with a full
+//   neighbour, so rows of blocks get one ridge and inner corners a valley;
+// - connected blocks share one floor height (the highest ground under them),
+//   with a stone base down to the ground.
+export const LEVEL_H = 2.7;
+const ROOF_H = 1.25;
+const OVERHANG = 0.38;
+const MAX_LEVEL = 30;
+
+export const WALL_COLORS = ['#efe3cb', '#d98b62', '#e3b65e', '#a3bb8e', '#86abc4', '#d9a1a0', '#ac9dc6', '#d7d6cf'].map(
+  (c) => new THREE.Color(c),
+);
+const ROOF_COLORS = ['#9b4b34', '#46505f', '#3f6b63', '#9b4b34', '#46505f', '#3f6b63', '#46505f', '#9b4b34'].map(
+  (c) => new THREE.Color(c),
+);
+const STONE = new THREE.Color('#8c8578');
+const STONE_DARK = new THREE.Color('#5e584f');
+const TRIM = new THREE.Color('#f3eee4');
+const DOOR = new THREE.Color('#5b3b2a');
+
+const key = (v, L) => v * 64 + L;
+function hash(a, b = 0, c = 0) {
+  let h = (a * 374761393 + b * 668265263 + c * 2147483647) | 0;
+  h = Math.imul(h ^ (h >>> 13), 1274126177);
+  return ((h ^ (h >>> 16)) >>> 0) / 4294967296;
+}
+
+export class Buildings {
+  constructor(grid) {
+    this.grid = grid;
+    this.blocks = new Map(); // key → colour index
+    this.group = new THREE.Group();
+    this.colliders = [];
+
+    const wallMat = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.88, flatShading: true });
+    const roofMat = new THREE.MeshStandardMaterial({
+      vertexColors: true,
+      roughness: 0.75,
+      flatShading: true,
+      side: THREE.DoubleSide,
+    });
+    this.sunDir = { value: new THREE.Vector3(0, 1, 0) };
+    const glassMat = (lit) => {
+      const m = new THREE.MeshStandardMaterial({
+        color: '#2c3a4a',
+        roughness: 0.25,
+        metalness: 0.2,
+        emissive: lit ? new THREE.Color('#ffb15e') : new THREE.Color(0, 0, 0),
+        emissiveIntensity: lit ? 2.2 : 0,
+      });
+      if (lit) {
+        // Lit only where the sun is down.
+        m.onBeforeCompile = (s) => {
+          s.uniforms.uSunDir = this.sunDir;
+          s.vertexShader = s.vertexShader
+            .replace('#include <common>', '#include <common>\nvarying vec3 vUpDir;')
+            .replace('#include <begin_vertex>', '#include <begin_vertex>\nvUpDir = normalize((modelMatrix * vec4(position, 1.0)).xyz);');
+          s.fragmentShader = s.fragmentShader
+            .replace('#include <common>', '#include <common>\nvarying vec3 vUpDir;\nuniform vec3 uSunDir;')
+            .replace(
+              '#include <emissivemap_fragment>',
+              '#include <emissivemap_fragment>\ntotalEmissiveRadiance *= 1.0 - smoothstep(-0.12, 0.12, dot(vUpDir, uSunDir));',
+            );
+        };
+        m.customProgramCacheKey = () => 'window-lit';
+      }
+      return m;
+    };
+    this.meshes = {
+      wall: new THREE.Mesh(new THREE.BufferGeometry(), wallMat),
+      roof: new THREE.Mesh(new THREE.BufferGeometry(), roofMat),
+      detail: new THREE.Mesh(new THREE.BufferGeometry(), wallMat),
+      lit: new THREE.Mesh(new THREE.BufferGeometry(), glassMat(true)),
+      dark: new THREE.Mesh(new THREE.BufferGeometry(), glassMat(false)),
+    };
+    for (const m of Object.values(this.meshes)) {
+      m.castShadow = true;
+      m.receiveShadow = true;
+      m.frustumCulled = false;
+      this.group.add(m);
+    }
+    this.meshes.lit.castShadow = false;
+    this.meshes.dark.castShadow = false;
+    // For picking: one entry per triangle of wall + roof meshes.
+    this.pick = { wall: [], roof: [] };
+  }
+
+  has(v, L) {
+    return this.blocks.has(key(v, L));
+  }
+  add(v, L, color) {
+    if (L < 0 || L >= MAX_LEVEL || v < 0) return false;
+    if (this.has(v, L)) return false;
+    this.blocks.set(key(v, L), color);
+    return true;
+  }
+  remove(v, L) {
+    return this.blocks.delete(key(v, L));
+  }
+  list() {
+    return [...this.blocks].map(([k, c]) => [Math.floor(k / 64), k % 64, c]);
+  }
+  load(list) {
+    this.blocks.clear();
+    for (const [v, L, c] of list) if (v >= 0 && v < this.grid.count) this.blocks.set(key(v, L), c);
+  }
+  // Floor radius of a block's cluster (connected blocks share one height).
+  floorOf(v, L) {
+    return this.datum?.get(key(v, L));
+  }
+  occupiedCorners() {
+    const s = new Set();
+    for (const k of this.blocks.keys()) s.add(Math.floor(k / 64));
+    return s;
+  }
+
+  rebuild() {
+    const g = this.grid;
+    const P = (v) => g.point(v, new THREE.Vector3());
+    const ground = (d) => Math.max(surfaceRadius(d), SEA_R + 0.3);
+
+    // Clusters of connected blocks → floor height and stone base depth.
+    this.datum = new Map();
+    const base = new Map();
+    const seen = new Set();
+    const clusterOf = new Map();
+    let clusterId = 0;
+    for (const k0 of this.blocks.keys()) {
+      if (seen.has(k0)) continue;
+      const stack = [k0];
+      seen.add(k0);
+      const members = [];
+      while (stack.length) {
+        const k = stack.pop();
+        members.push(k);
+        const v = Math.floor(k / 64), L = k % 64;
+        const next = [key(v, L + 1), L > 0 ? key(v, L - 1) : -1];
+        for (const w of g.neighbors[v]) next.push(key(w, L));
+        for (const n of next) {
+          if (n >= 0 && this.blocks.has(n) && !seen.has(n)) {
+            seen.add(n);
+            stack.push(n);
+          }
+        }
+      }
+      let hi = -Infinity;
+      let lo = Infinity;
+      const d = new THREE.Vector3();
+      for (const k of members) {
+        const v = Math.floor(k / 64);
+        for (const qi of g.vertQuads[v]) {
+          const q = qi >> 2;
+          for (let i = 0; i < 4; i++) {
+            d.copy(P(v)).add(P(g.quads[q * 4 + i])).normalize();
+            hi = Math.max(hi, ground(d));
+            lo = Math.min(lo, surfaceRadius(d));
+          }
+        }
+        hi = Math.max(hi, ground(P(v)));
+      }
+      for (const k of members) {
+        this.datum.set(k, hi + 0.12);
+        base.set(k, lo - 0.6);
+        clusterOf.set(k, clusterId);
+      }
+      clusterId++;
+    }
+
+    const out = {
+      wall: { pos: [], col: [], pick: [] },
+      roof: { pos: [], col: [], pick: [] },
+      detail: { pos: [], col: [] },
+      lit: { pos: [] },
+      dark: { pos: [] },
+    };
+    const tri = (o, a, b, c, col, pick) => {
+      o.pos.push(a.x, a.y, a.z, b.x, b.y, b.z, c.x, c.y, c.z);
+      if (o.col) {
+        const cols = Array.isArray(col) ? col : [col, col, col];
+        for (const k of cols) o.col.push(k.r, k.g, k.b);
+      }
+      if (o.pick) o.pick.push(pick);
+    };
+    const quad = (o, a, b, c, d, col, pick) => {
+      // col: one colour or [ca, cb, cc, cd]
+      const cs = Array.isArray(col) ? col : [col, col, col, col];
+      tri(o, a, b, c, [cs[0], cs[1], cs[2]], pick);
+      tri(o, a, c, d, [cs[0], cs[2], cs[3]], pick);
+    };
+
+    const center = (q) => {
+      const c = new THREE.Vector3();
+      for (let i = 0; i < 4; i++) c.add(P(g.quads[q * 4 + i]));
+      return c.normalize();
+    };
+    const mid = (a, b) => P(a).add(P(b)).normalize();
+    const at = (dir, r) => dir.clone().multiplyScalar(r);
+
+    // Door: one per cluster, on a ground-level wall.
+    const doorFor = new Map(); // cluster → best wall id
+    const doorScore = new Map();
+    const wallId = (v, q, side) => v * 1e5 + q * 2 + side;
+
+    // First pass: collect walls so doors can be chosen.
+    const walls = [];
+    for (const [k, color] of this.blocks) {
+      const v = Math.floor(k / 64), L = k % 64;
+      for (const qi of g.vertQuads[v]) {
+        const q = qi >> 2, i = qi & 3;
+        const wn = g.quads[q * 4 + ((i + 1) % 4)];
+        const wp = g.quads[q * 4 + ((i + 3) % 4)];
+        const c = center(q);
+        if (!this.has(wn, L)) walls.push({ k, v, L, color, a: mid(v, wn), b: c, to: wn, id: wallId(v, q, 0) });
+        if (!this.has(wp, L)) walls.push({ k, v, L, color, a: c, b: mid(wp, v), to: wp, id: wallId(v, q, 1) });
+      }
+    }
+    for (const w of walls) {
+      if (w.L !== 0) continue;
+      const cl = clusterOf.get(w.k);
+      const s = hash(w.id, 7);
+      if (!doorScore.has(cl) || s < doorScore.get(cl)) {
+        doorScore.set(cl, s);
+        doorFor.set(cl, w.id);
+      }
+    }
+
+    const up = new THREE.Vector3();
+    const u = new THREE.Vector3();
+    const nrm = new THREE.Vector3();
+    const tmp = new THREE.Vector3();
+    // A flat rectangle on a wall: centre point on the wall line at radius r,
+    // width w, height h, pushed out by off.
+    const panel = (o, cdir, r, w, h, off, col) => {
+      const p = at(cdir, r).addScaledVector(nrm, off);
+      const a = p.clone().addScaledVector(u, -w / 2);
+      const b = p.clone().addScaledVector(u, w / 2);
+      const c = b.clone().addScaledVector(up, h);
+      const d = a.clone().addScaledVector(up, h);
+      quad(o, a, b, c, d, col);
+    };
+    // A small box sticking out of the wall (sills, steps).
+    const ledge = (o, cdir, r, w, depth, thick, col) => {
+      const p = at(cdir, r);
+      const a = p.clone().addScaledVector(u, -w / 2);
+      const b = p.clone().addScaledVector(u, w / 2);
+      const a2 = a.clone().addScaledVector(nrm, depth);
+      const b2 = b.clone().addScaledVector(nrm, depth);
+      const lift = (x) => x.clone().addScaledVector(up, thick);
+      quad(o, lift(a), lift(a2), lift(b2), lift(b), col); // top
+      quad(o, a2, b2, lift(b2), lift(a2), col); // front
+      quad(o, a, a2, lift(a2), lift(a), col);
+      quad(o, b2, b, lift(b), lift(b2), col);
+    };
+
+    for (const w of walls) {
+      const D = this.datum.get(w.k);
+      const r0 = D + w.L * LEVEL_H;
+      const r1 = r0 + LEVEL_H;
+      const col = WALL_COLORS[w.color % WALL_COLORS.length];
+      const roofCol = ROOF_COLORS[w.color % ROOF_COLORS.length];
+      // Outward normal points from the block toward the empty neighbour.
+      const cdir = w.a.clone().add(w.b).normalize();
+      up.copy(cdir);
+      u.subVectors(w.b, w.a);
+      u.addScaledVector(up, -u.dot(up)).normalize();
+      nrm.crossVectors(u, up);
+      tmp.subVectors(P(w.to), P(w.v));
+      let A = w.a, B = w.b;
+      if (nrm.dot(tmp) < 0) {
+        nrm.negate();
+        u.negate();
+        [A, B] = [B, A];
+      }
+      const len = A.distanceTo(B) * r0;
+      // Slightly darker at the foot of the ground floor.
+      const footCol = w.L === 0 ? col.clone().multiplyScalar(0.82) : col;
+      quad(out.wall, at(A, r0), at(B, r0), at(B, r1), at(A, r1), [footCol, footCol, col, col], {
+        v: w.v,
+        L: w.L,
+        add: [w.to, w.L],
+      });
+      // A thin trim band under each floor line.
+      if (w.L > 0) panel(out.detail, cdir, r0 - 0.06, len, 0.12, 0.03, TRIM);
+
+      const isDoor = w.L === 0 && doorFor.get(clusterOf.get(w.k)) === w.id;
+      if (isDoor && len > 1.1) {
+        panel(out.detail, cdir, r0, 1.06, 2.12, 0.02, TRIM);
+        panel(out.detail, cdir, r0, 0.86, 1.98, 0.04, DOOR);
+        ledge(out.detail, cdir, r0 - 0.02, 1.2, 0.45, 0.14, STONE);
+        // Small lamp over the door.
+        panel(out.lit, cdir, r0 + 2.3, 0.18, 0.22, 0.09, null);
+      } else if (len > 1.0 && hash(w.id, w.L, 3) < 0.78) {
+        const wy = r0 + (w.L === 0 ? 0.95 : 0.85);
+        const ww = Math.min(0.62, len * 0.45);
+        panel(out.detail, cdir, wy - 0.08, ww + 0.16, 1.16, 0.025, TRIM);
+        const lit = hash(w.id, w.L, 5) < 0.62;
+        panel(lit ? out.lit : out.dark, cdir, wy, ww, 1.0, 0.04, null);
+        // Glazing bar.
+        panel(out.detail, cdir, wy + 0.47, ww, 0.05, 0.05, TRIM);
+        ledge(out.detail, cdir, wy - 0.12, ww + 0.24, 0.12, 0.06, TRIM);
+        if (hash(w.id, w.L, 9) < 0.35 && len > 1.5) {
+          // Shutters.
+          const sh = roofCol.clone().lerp(col, 0.25);
+          tmp.copy(u);
+          const side = ww / 2 + 0.2;
+          for (const sgn of [-1, 1]) {
+            const cd = at(cdir, 1).addScaledVector(tmp, (sgn * side) / r0).normalize();
+            panel(out.detail, cd, wy, 0.3, 1.0, 0.035, sh);
+          }
+        }
+      }
+      if (w.L === 0) {
+        // Stone base from below the ground up to the floor.
+        const b0 = base.get(w.k);
+        quad(out.wall, at(A, b0), at(B, b0), at(B, r0), at(A, r0), [STONE_DARK, STONE_DARK, STONE, STONE], {
+          v: w.v,
+          L: 0,
+          add: [w.to, 0],
+        });
+      }
+    }
+
+    // Roofs, and undersides of blocks with nothing below.
+    for (const [k, color] of this.blocks) {
+      const v = Math.floor(k / 64), L = k % 64;
+      const D = this.datum.get(k);
+      const r0 = D + L * LEVEL_H;
+      const r1 = r0 + LEVEL_H;
+      const roofCol = ROOF_COLORS[color % ROOF_COLORS.length];
+      const pv = P(v);
+      const hasRoof = !this.has(v, L + 1);
+      const floating = L > 0 && !this.has(v, L - 1);
+      for (const qi of g.vertQuads[v]) {
+        const q = qi >> 2, i = qi & 3;
+        const corners = [0, 1, 2, 3].map((j) => g.quads[q * 4 + j]);
+        const wn = corners[(i + 1) % 4];
+        const wp = corners[(i + 3) % 4];
+        const mA = mid(v, wn);
+        const mB = mid(wp, v);
+        const c = center(q);
+        if (floating) {
+          const dark = WALL_COLORS[color % WALL_COLORS.length].clone().multiplyScalar(0.7);
+          quad(out.wall, at(pv, r0), at(mB, r0), at(c, r0), at(mA, r0), dark, { v, L, add: [v, L - 1] });
+        }
+        if (!hasRoof) continue;
+        const full = corners.map((x) => this.has(x, L));
+        const highA = this.has(wn, L);
+        const highB = this.has(wp, L);
+        const highC = full.every(Boolean);
+        // Low points reach out past the wall.
+        const eave = (p, away) => {
+          const r = r1 - 0.12;
+          const pt = at(p, r);
+          tmp.copy(away).addScaledVector(p, -away.dot(p));
+          if (tmp.lengthSq() > 1e-12) pt.addScaledVector(tmp.normalize(), OVERHANG);
+          return pt;
+        };
+        const V = at(pv, r1 + ROOF_H);
+        const A = highA ? at(mA, r1 + ROOF_H) : eave(mA, tmp.copy(mA).sub(pv).clone());
+        const B = highB ? at(mB, r1 + ROOF_H) : eave(mB, tmp.copy(mB).sub(pv).clone());
+        let C;
+        if (highC) C = at(c, r1 + ROOF_H);
+        else {
+          const away = c.clone();
+          const cen = new THREE.Vector3();
+          let n = 0;
+          for (let j = 0; j < 4; j++) if (full[j]) cen.add(P(corners[j])), n++;
+          away.sub(cen.multiplyScalar(1 / n));
+          // Inner corner of an L: the valley ends at the wall corner.
+          C = n === 3 ? at(c, r1 - 0.12) : eave(c, away);
+        }
+        const shade = 0.92 + hash(v, L, q) * 0.16;
+        const rc = roofCol.clone().multiplyScalar(shade);
+        tri(out.roof, V, A, C, rc, { v, L, add: [v, L + 1] });
+        tri(out.roof, V, C, B, rc, { v, L, add: [v, L + 1] });
+      }
+      // A chimney on some tops.
+      if (hasRoof && hash(v, L, 11) < 0.18) {
+        const p = pv.clone();
+        const s = 0.22;
+        tmp.set(0, 1, 0);
+        if (Math.abs(tmp.dot(p)) > 0.9) tmp.set(1, 0, 0);
+        const e1 = tmp.cross(p).normalize().clone();
+        const e2 = new THREE.Vector3().crossVectors(p, e1);
+        const off = 0.55 / r1;
+        const cp = p.clone().addScaledVector(e1, off).normalize();
+        const bot = r1 + ROOF_H * 0.3;
+        const top = r1 + ROOF_H + 0.75;
+        const cc = STONE.clone().multiplyScalar(1.1);
+        const pts = [
+          [-s, -s],
+          [s, -s],
+          [s, s],
+          [-s, s],
+        ].map(([x, y]) => at(cp, 1).addScaledVector(e1, x / r1).addScaledVector(e2, y / r1).normalize());
+        for (let j = 0; j < 4; j++) {
+          const a = pts[j], b = pts[(j + 1) % 4];
+          quad(out.detail, at(a, bot), at(b, bot), at(b, top), at(a, top), cc);
+        }
+        quad(out.detail, at(pts[0], top), at(pts[1], top), at(pts[2], top), at(pts[3], top), STONE_DARK);
+      }
+    }
+
+    // Upload.
+    const set = (mesh, o) => {
+      const geo = new THREE.BufferGeometry();
+      geo.setAttribute('position', new THREE.Float32BufferAttribute(o.pos, 3));
+      if (o.col) geo.setAttribute('color', new THREE.Float32BufferAttribute(o.col, 3));
+      geo.computeVertexNormals();
+      geo.computeBoundingSphere();
+      mesh.geometry.dispose();
+      mesh.geometry = geo;
+    };
+    for (const name of Object.keys(out)) set(this.meshes[name], out[name]);
+    this.pick.wall = out.wall.pick;
+    this.pick.roof = out.roof.pick;
+
+    // Colliders: one round post per corner with a ground-floor block.
+    this.colliders.length = 0;
+    for (const k of this.blocks.keys()) {
+      const v = Math.floor(k / 64), L = k % 64;
+      if (L !== 0) continue;
+      let r = 0;
+      const nb = g.neighbors[v];
+      for (const w of nb) r += P(v).distanceTo(mid(v, w));
+      r = (r / nb.length) * this.datum.get(k) * 0.95;
+      this.colliders.push({ kind: 'tree', p: P(v).multiplyScalar(this.datum.get(k)), r });
+    }
+  }
+
+  // Ray against walls and roofs. Returns {dist, v, L, add} or null.
+  raycast(raycaster) {
+    let best = null;
+    for (const name of ['wall', 'roof']) {
+      const hit = raycaster.intersectObject(this.meshes[name], false)[0];
+      if (hit && (!best || hit.distance < best.dist)) {
+        const info = this.pick[name][hit.faceIndex];
+        if (info) best = { dist: hit.distance, point: hit.point, ...info };
+      }
+    }
+    return best;
+  }
+}

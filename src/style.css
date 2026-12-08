@@ -72,3 +72,55 @@ body.playing #crosshair {
   opacity: 1;
 }
 
+
+body.editing #intro,
+body.editing #hint {
+  opacity: 0;
+  pointer-events: none;
+}
+
+#buildhint {
+  position: fixed;
+  left: 16px;
+  bottom: 14px;
+  font: 12px/1.4 ui-sans-serif, system-ui, sans-serif;
+  opacity: 0;
+  text-shadow: 0 1px 6px rgba(0, 0, 0, 0.6);
+  pointer-events: none;
+}
+
+body.editing #buildhint {
+  opacity: 0.7;
+}
+
+#palette {
+  position: fixed;
+  left: 50%;
+  bottom: 40px;
+  transform: translateX(-50%);
+  display: flex;
+  gap: 6px;
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 0.3s ease;
+}
+
+body.editing #palette {
+  opacity: 1;
+  pointer-events: auto;
+}
+
+#palette button {
+  width: 26px;
+  height: 26px;
+  padding: 0;
+  border: 1px solid rgba(0, 0, 0, 0.25);
+  border-radius: 4px;
+  cursor: pointer;
+  box-shadow: 0 1px 4px rgba(0, 0, 0, 0.3);
+}
+
+#palette button.on {
+  outline: 2px solid #fff;
+  outline-offset: 2px;
+}

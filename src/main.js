@@ -19,6 +19,9 @@ import { Body } from './bodies.js';
 import { terrainHeight } from './planet.js';
 import { Avatar } from './avatar.js';
 import { buildAtmosphere } from './atmosphere.js';
+import { buildGrid } from './grid.js';
+import { Buildings } from './buildings.js';
+import { Editor } from './editor.js';
 import { ShaderPass } from 'three/addons/postprocessing/ShaderPass.js';
 import { EffectComposer } from 'three/addons/postprocessing/EffectComposer.js';
 import { RenderPass } from 'three/addons/postprocessing/RenderPass.js';
@@ -130,6 +133,41 @@ const fire = buildCampfire(fireDir);
 homeRoot.add(fire.group);
 colliders.push({ kind: 'tree', p: fireDir.clone().multiplyScalar(surfaceRadius(fireDir)), r: 0.6 });
 
+// Build grid and buildings. Plants and their colliders inside or right next
+// to a building are hidden.
+const grid = buildGrid();
+const buildings = new Buildings(grid);
+homeRoot.add(buildings.group);
+const baseColliders = colliders.slice();
+const scatterOrig = [];
+scatter.traverse((o) => {
+  if (o.isInstancedMesh) scatterOrig.push({ mesh: o, m: o.instanceMatrix.array.slice() });
+});
+const _cd = new THREE.Vector3();
+function applyClearing() {
+  const blocked = new Set();
+  for (const v of buildings.occupiedCorners()) {
+    blocked.add(v);
+    for (const w of grid.neighbors[v]) blocked.add(w);
+  }
+  for (const { mesh, m } of scatterOrig) {
+    const arr = mesh.instanceMatrix.array;
+    for (let i = 0; i < mesh.count; i++) {
+      const o = i * 16;
+      _cd.set(m[o + 12], m[o + 13], m[o + 14]).normalize();
+      const hide = blocked.size > 0 && blocked.has(grid.find(_cd));
+      for (let j = 0; j < 16; j++) arr[o + j] = hide ? 0 : m[o + j];
+    }
+    mesh.instanceMatrix.needsUpdate = true;
+  }
+  colliders.length = 0;
+  for (const c of baseColliders) {
+    if (blocked.size && blocked.has(grid.find(_cd.copy(c.p).normalize()))) continue;
+    colliders.push(c);
+  }
+  colliders.push(...buildings.colliders);
+}
+
 const grassField = new GrassField(fireDir, 1.4);
 homeRoot.add(grassField.group);
 
@@ -196,6 +234,9 @@ function updateLayers() {
   layersFor = player.body;
   for (const b of bodies) setLayer(b.root, b === player.body ? LOCAL : FAR);
 }
+const editor = new Editor({ camera, canvas, grid, buildings, onChange: applyClearing });
+homeRoot.add(editor.outline);
+applyClearing();
 player.spawn(spawnDir, fire.group.position);
 grassField.rebuildNow(player.pos);
 
@@ -213,6 +254,8 @@ const params = new URLSearchParams(location.search);
 if (params.has('t')) dayAngle = Number(params.get('t'));
 const celestialQ = new THREE.Quaternion();
 const sunDir = new THREE.Vector3();
+const shadowCenter = new THREE.Vector3();
+buildings.sunDir.value = sunDir;
 const warm = new THREE.Color(1.0, 0.46, 0.2);
 const celInv = new THREE.Quaternion();
 const tmpMat4 = new THREE.Matrix4();
@@ -284,8 +327,8 @@ function updateSky(dt) {
     sun.intensity = 0.6 * moonK;
     sun.color.copy(MOON_LIGHT);
   }
-  sun.position.copy(player.worldPos).addScaledVector(lightDir, 150);
-  sun.target.position.copy(player.worldPos);
+  sun.position.copy(shadowCenter).addScaledVector(lightDir, 150);
+  sun.target.position.copy(shadowCenter);
   // Shadows stay on (switching them rebuilds every shader and can flash).
   farSun.position.copy(sunDir).multiplyScalar(1000);
   farSun.target.position.set(0, 0, 0);
@@ -440,9 +483,11 @@ function buildCampfire(dir) {
 
 // --- Input -----------------------------------------------------------------
 const intro = document.querySelector('#intro');
-intro.addEventListener('click', () => canvas.requestPointerLock?.());
+intro.addEventListener('click', () => {
+  if (!editor.active) canvas.requestPointerLock?.();
+});
 canvas.addEventListener('click', () => {
-  if (document.pointerLockElement !== canvas) canvas.requestPointerLock?.();
+  if (!editor.active && document.pointerLockElement !== canvas) canvas.requestPointerLock?.();
 });
 document.addEventListener('pointerlockchange', () => {
   const locked = document.pointerLockElement === canvas;
@@ -452,7 +497,27 @@ document.addEventListener('pointerlockchange', () => {
 document.addEventListener('mousemove', (e) => {
   if (document.pointerLockElement === canvas) player.look(e.movementX, e.movementY);
 });
+function toggleBuild() {
+  if (editor.active) {
+    editor.exit();
+    player.keys.clear();
+    canvas.requestPointerLock?.();
+  } else {
+    editor.enter(player.pos, player.forward);
+    player.keys.clear();
+  }
+}
 window.addEventListener('keydown', (e) => {
+  if (e.code === 'KeyB' && !e.repeat) {
+    toggleBuild();
+    return;
+  }
+  if (editor.active) {
+    if (e.code === 'BracketLeft') dayAngle -= 0.15;
+    if (e.code === 'BracketRight') dayAngle += 0.15;
+    if (e.code === 'KeyT') timeScale = timeScale === 0 ? 1 : 0;
+    return;
+  }
   player.keys.add(e.code);
   if (e.code === 'Space') {
     player.jumpQueued = true;
@@ -485,7 +550,11 @@ function step(dt) {
   wind.uTime.value += dt;
   player.waterTime = waterTime;
   updateLayers();
-  player.update(dt);
+  if (editor.active) shadowCenter.copy(editor.update(dt));
+  else {
+    player.update(dt);
+    shadowCenter.copy(player.worldPos);
+  }
   avatar.group.position.copy(player.worldPos);
   avatar.group.quaternion.copy(player.modelQuat);
   const radial = player.pos.clone().normalize();
@@ -497,7 +566,7 @@ function step(dt) {
     vr: player.vel.dot(radial),
     landDip: player.landDip,
     pitch: player.thirdPerson ? player.pitch : 0,
-    firstPerson: !player.thirdPerson,
+    firstPerson: !player.thirdPerson && !editor.active,
   });
   if (player.altitude() < 60) grassField.update(player.pos);
   updateSky(dt);
@@ -517,6 +586,9 @@ window.__world = {
   grassField,
   bodies,
   home,
+  grid,
+  buildings,
+  editor,
   step,
   sunDir,
   setTime: (a) => (dayAngle = a),
