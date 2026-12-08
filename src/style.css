@@ -55,20 +55,6 @@ body.playing #intro {
   pointer-events: none;
 }
 
-#overlay {
-  position: fixed;
-  inset: 0;
-  width: 100%;
-  height: 100%;
-  pointer-events: none;
-  opacity: 0;
-  transition: opacity 0.4s ease;
-}
-
-body.playing #overlay {
-  opacity: 1;
-}
-
 #crosshair {
   position: fixed;
   left: 50%;
@@ -86,52 +72,3 @@ body.playing #crosshair {
   opacity: 1;
 }
 
-#hud {
-  position: fixed;
-  right: 18px;
-  bottom: 16px;
-  width: 150px;
-  font: 12px/1.4 ui-sans-serif, system-ui, sans-serif;
-  text-shadow: 0 1px 6px rgba(0, 0, 0, 0.6);
-  pointer-events: none;
-  opacity: 0;
-  transition: opacity 0.4s ease;
-}
-
-body.playing #hud {
-  opacity: 0.8;
-}
-
-#gauge {
-  display: block;
-  width: 150px;
-  height: 110px;
-  margin-bottom: 6px;
-}
-
-#hud .row {
-  display: flex;
-  justify-content: space-between;
-}
-
-#hud .label {
-  opacity: 0.65;
-}
-
-#fuel {
-  height: 3px;
-  margin: 4px 0 8px;
-  background: rgba(255, 255, 255, 0.18);
-}
-
-#fuel span {
-  display: block;
-  height: 100%;
-  width: 100%;
-  background: #f3efe6;
-  transform-origin: left;
-}
-
-#fuel.low span {
-  background: #ff8a4c;
-}

@@ -1,7 +1,7 @@
 import * as THREE from 'three';
 
 // A small explorer in a padded suit, with a jointed rig and blended poses
-// (idle, walk/run, jump/fall, jetpack, swim, landing). Origin at the feet,
+// (idle, walk/run, jump/fall, swim, landing). Origin at the feet,
 // facing -Z, +Y up. Rotation x on a limb pivot: + swings it forward.
 const C = {
   suit: '#d4693a',
@@ -83,14 +83,12 @@ export class Avatar {
     for (const s of [-1, 1]) {
       this.chest.add(part(new THREE.BoxGeometry(0.045, 0.36, 0.33), M.strap, 0.11 * s, 0.27, 0.0));
     }
-    // Backpack with two tanks and nozzles
+    // Backpack with two rolls on top
     const pack = pivot(this.chest, 0, 0.26, 0.2);
     pack.add(part(new THREE.BoxGeometry(0.32, 0.4, 0.14), M.pack));
     for (const s of [-1, 1]) {
       pack.add(part(new THREE.CapsuleGeometry(0.06, 0.26, 4, 10), M.pad, 0.1 * s, 0.01, 0.09));
-      pack.add(part(new THREE.CylinderGeometry(0.035, 0.05, 0.08, 10), M.strap, 0.1 * s, -0.24, 0.08));
     }
-    this.nozzles = [-1, 1].map((s) => new THREE.Vector3(0.1 * s, -0.28, 0.08));
     this.pack = pack;
 
     // Head: helmet shell, visor, antenna. Hidden in first person.
@@ -119,29 +117,8 @@ export class Avatar {
       return { sh, elbow };
     });
 
-    // Jet flames (one per nozzle), in pack space.
-    const flameMat = new THREE.MeshBasicMaterial({
-      color: new THREE.Color('#ffb25c').multiplyScalar(2.4),
-      transparent: true,
-      opacity: 0.85,
-      blending: THREE.AdditiveBlending,
-      depthWrite: false,
-    });
-    const coreMat = flameMat.clone();
-    coreMat.color = new THREE.Color('#fff1c9').multiplyScalar(3);
-    const flameGeo = new THREE.ConeGeometry(0.05, 0.5, 10, 1, true).rotateX(Math.PI).translate(0, -0.25, 0);
-    const coreGeo = new THREE.ConeGeometry(0.025, 0.28, 8, 1, true).rotateX(Math.PI).translate(0, -0.14, 0);
-    this.flames = this.nozzles.map((n) => {
-      const f = new THREE.Group();
-      f.position.copy(n);
-      f.add(new THREE.Mesh(flameGeo, flameMat), new THREE.Mesh(coreGeo, coreMat));
-      f.visible = false;
-      pack.add(f);
-      return f;
-    });
-
     root.traverse((o) => {
-      if (o.isMesh && o.material !== flameMat && o.material !== coreMat) {
+      if (o.isMesh) {
         o.castShadow = true;
         o.receiveShadow = true;
       }
@@ -155,8 +132,7 @@ export class Avatar {
     this.t = 0;
     this.phase = 0;
     this.pose = Object.fromEntries(JOINTS.map((j) => [j, 0]));
-    this.w = { idle: 1, walk: 0, air: 0, jet: 0, swim: 0 };
-    this.flame = 0;
+    this.w = { idle: 1, walk: 0, air: 0, swim: 0 };
   }
 
   // First person: draw nothing (no colour, no depth) so the body never blocks
@@ -166,16 +142,13 @@ export class Avatar {
     if (on === this.firstPerson) return;
     this.firstPerson = on;
     for (const m of this.materials) {
-      if (m.blending === THREE.AdditiveBlending) continue;
       m.colorWrite = !on;
       m.depthWrite = !on;
       m.depthTest = true;
     }
-    for (const f of this.flames) f.children.forEach((c) => (c.material.visible = !on));
   }
 
-  // s: ground speed; run; grounded; swimming; jet; thrust (bool);
-  // thrustDir: {f, r, u} in body axes (-1..1); vr: vertical speed;
+  // s: ground speed; run; grounded; swimming; vr: vertical speed;
   // landDip; pitch (camera); firstPerson.
   animate(dt, a) {
     this.t += dt;
@@ -185,8 +158,7 @@ export class Avatar {
     const target = {
       idle: a.grounded ? 1 - THREE.MathUtils.smoothstep(a.s, 0.15, 1.2) : 0,
       walk: a.grounded ? THREE.MathUtils.smoothstep(a.s, 0.15, 1.2) : 0,
-      air: airborne && !a.jet ? 1 : 0,
-      jet: a.jet ? 1 : 0,
+      air: airborne ? 1 : 0,
       swim: a.swimming ? 1 : 0,
     };
     for (const key in this.w) this.w[key] += (target[key] - this.w[key]) * k;
@@ -251,24 +223,6 @@ export class Avatar {
       elbL: 0.5,
       elbR: 0.4,
     });
-    // Jetpack: legs trail behind the thrust, body leans into it.
-    const tf = a.thrustDir.f;
-    const tr = a.thrustDir.r;
-    add(this.w.jet, {
-      spineX: -0.35 * tf,
-      spineZ: -0.25 * tr,
-      thighL: -0.18 - 0.35 * tf + Math.sin(t * 2.1) * 0.05,
-      thighR: -0.08 - 0.3 * tf + Math.sin(t * 2.1 + 1) * 0.05,
-      kneeL: -0.45 - 0.2 * tf,
-      kneeR: -0.3 - 0.2 * tf,
-      shXL: 0.15,
-      shXR: 0.15,
-      shZL: 0.45 - 0.2 * tr,
-      shZR: -0.45 - 0.2 * tr,
-      elbL: 0.45,
-      elbR: 0.45,
-      neckX: 0.1,
-    });
     // Treading water.
     const sw = Math.sin(t * 3.2);
     add(this.w.swim, {
@@ -319,12 +273,5 @@ export class Avatar {
     AR.elbow.rotation.x = pose.elbR;
 
     this.setFirstPerson(a.firstPerson);
-    // Flames grow and shrink smoothly; flicker on top.
-    this.flame += ((a.thrust ? 1 : 0) - this.flame) * (1 - Math.exp(-14 * dt));
-    for (const f of this.flames) {
-      f.visible = this.flame > 0.02;
-      const fl = this.flame * (0.85 + Math.random() * 0.3) * (a.boost ? 1.5 : 1);
-      f.scale.set(0.8 + this.flame * 0.4, fl, 0.8 + this.flame * 0.4);
-    }
   }
 }
