@@ -1,5 +1,5 @@
 import * as THREE from 'three';
-import { RADIUS, SEA, terrainHeight, surfaceNormal, tuftGeometry } from './planet.js';
+import { RADIUS, SEA, terrainHeight, surfaceNormal, meshSag, tuftGeometry } from './planet.js';
 import { addWind } from './wind.js';
 
 // Dense grass near the player.
@@ -145,7 +145,8 @@ export class GrassField {
       const jc = Math.round(v0 / STEP);
       for (let i = ic - win; i <= ic + win; i++) {
         for (let j = jc - win; j <= jc + win; j++) {
-          let haveN = false; // one ground normal per cell
+          let haveN = false; // one ground normal and mesh sag per cell
+          let sag = 0;
           for (let k = 0; k < PER_CELL; k++) {
             const u = (i + hash(f, i, j, k * 3)) * STEP;
             const v = (j + hash(f, i, j, k * 3 + 1)) * STEP;
@@ -166,15 +167,16 @@ export class GrassField {
             _q.setFromUnitVectors(_Y, _d);
             _qy.setFromAxisAngle(_Y, r2 * 40);
             _q.multiply(_qy);
-            _p.copy(_d).multiplyScalar(RADIUS + h - 0.04);
+            if (!haveN) {
+              surfaceNormal(_d, _gn);
+              sag = meshSag(_d, h);
+              haveN = true;
+            }
+            _p.copy(_d).multiplyScalar(RADIUS + h - 0.04 - sag);
             _m.compose(_p, _q, _s);
             mesh.setMatrixAt(n, _m);
             _c.setHSL(0.22 + hash(j, f, i, k) * 0.07, 0.6, 0.3 + hash(i, j, f, k) * 0.12);
             mesh.setColorAt(n, _c);
-            if (!haveN) {
-              surfaceNormal(_d, _gn);
-              haveN = true;
-            }
             gn.setXYZ(n, _gn.x, _gn.y, _gn.z);
             n++;
           }

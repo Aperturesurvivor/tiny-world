@@ -126,6 +126,10 @@ export function buildWater() {
         if (!gl_FrontFacing) n = -n;
         vec3 V = normalize(cameraPosition - vWorld);
         float depth = max(vDepth, 0.0);
+        // Far away (from orbit or the moon) the thin lines would alias into
+        // speckles: fade them out and soften the rim.
+        float camDist = length(cameraPosition - vWorld);
+        float detail = 1.0 - smoothstep(90.0, 220.0, camDist);
 
         vec3 shallow = vec3(0.04, 0.58, 0.66);
         vec3 deep = vec3(0.01, 0.13, 0.46);
@@ -138,15 +142,17 @@ export function buildWater() {
         float lineW = fwidth(sw) * 1.2 + 0.004;
         float line = 1.0 - smoothstep(lineW * 0.5, lineW, abs(sw - 0.5));
         float mask = smoothstep(0.5, 0.68, vnoise(vWorld * 0.04 + vec3(uTime * 0.01)));
-        float foamOpen = line * mask * smoothstep(1.5, 5.0, depth) * 0.9;
+        float foamOpen = line * mask * smoothstep(1.5, 5.0, depth) * 0.9 * detail;
 
         // Shore: bands that roll in toward the beach, plus a bright rim.
         float band = fract(depth * 0.42 + uTime * 0.2);
         float bandW = fwidth(depth * 0.42) * 1.5 + 0.02;
         float shore = smoothstep(0.86 - bandW, 0.86, band) * (1.0 - smoothstep(0.86, 0.86 + bandW, band));
-        shore *= 1.0 - smoothstep(0.3, 3.4, depth);
-        float rimN = vnoise(vWorld * 0.8 + vec3(uTime * 0.3));
-        float rim = 1.0 - smoothstep(0.18 + rimN * 0.22, 0.3 + rimN * 0.25, depth);
+        shore *= (1.0 - smoothstep(0.3, 3.4, depth)) * detail;
+        float rimN = mix(0.5, vnoise(vWorld * 0.8 + vec3(uTime * 0.3)), detail);
+        float rimAA = fwidth(depth) * 1.5;
+        float rim = 1.0 - smoothstep(0.18 + rimN * 0.22, 0.3 + rimN * 0.25 + rimAA, depth);
+        rim *= mix(0.55, 1.0, detail);
         float foam = clamp(max(max(foamOpen, shore), rim), 0.0, 1.0);
 
         // Lighting with a cartoon sun glint.

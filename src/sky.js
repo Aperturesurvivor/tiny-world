@@ -106,9 +106,12 @@ export function buildSky() {
         // Below the horizon fades to a deeper tone (mostly hidden by terrain).
         col *= mix(0.55, 1.0, smoothstep(-0.25, 0.02, h));
         // Out of the air: black space, the galaxy and a sharp sun.
-        vec3 space = vec3(0.002, 0.003, 0.008) + galaxy * 1.3 + sunCol * pow(toward, 400.0) * 0.6;
+        // A soft round corona drawn here, so the sun does not depend on bloom
+        // (bloom alone makes a blocky square glow around a tiny bright disc).
+        vec3 space = vec3(0.002, 0.003, 0.008) + galaxy * 1.3
+          + sunCol * (pow(toward, 2500.0) * 0.9 + pow(toward, 300.0) * 0.35 + pow(toward, 40.0) * 0.06);
         col = mix(space, col, uAtm);
-        col += sunCol * smoothstep(0.99935, 0.9996, toward) * 14.0;
+        col += sunCol * smoothstep(0.99935, 0.9996, toward) * mix(1.25, 14.0, uAtm);
         gl_FragColor = vec4(col, 1.0);
         #include <tonemapping_fragment>
         #include <colorspace_fragment>
@@ -171,8 +174,12 @@ export function buildCelestial() {
   const body = new THREE.Mesh(new THREE.SphereGeometry(320, 64, 48), giantMat);
   giant.add(body);
   const ringGeo = new THREE.RingGeometry(420, 640, 128, 1);
+  const ringTex = ringTexture();
   const ringMat = new THREE.MeshStandardMaterial({
-    map: ringTexture(),
+    map: ringTex,
+    emissiveMap: ringTex,
+    emissive: '#ffffff',
+    emissiveIntensity: 0.35,
     side: THREE.DoubleSide,
     transparent: true,
     roughness: 1,

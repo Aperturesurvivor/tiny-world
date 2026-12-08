@@ -20,7 +20,7 @@ for (let i = 0; i < 46; i++) {
 
 export function moonHeight(d) {
   let h = fbm(d.x * 2.2 + 4, d.y * 2.2, d.z * 2.2 - 1, 4, 91) * 3.2;
-  h += fbm(d.x * 11, d.y * 11, d.z * 11, 2, 93) * 0.35;
+  h += fbm(d.x * 11, d.y * 11, d.z * 11, 3, 93) * 0.9;
   for (const k of craters) {
     const cd = d.dot(k.c);
     if (cd < k.cosMax) continue;
@@ -44,9 +44,9 @@ function craterFloor(d) {
   return f;
 }
 
-const DUST = new THREE.Color('#b9b4ab');
-const DUST_DARK = new THREE.Color('#7d7a76');
-const FLOOR = new THREE.Color('#8f8a84');
+const DUST = new THREE.Color('#a8a299');
+const DUST_DARK = new THREE.Color('#6b6863');
+const FLOOR = new THREE.Color('#5f5b57');
 
 export function buildMoon() {
   const root = new THREE.Group();
@@ -63,15 +63,15 @@ export function buildMoon() {
     const grain = fbm(v.x * 40, v.y * 40, v.z * 40, 2, 97) * 0.5 + 0.5;
     const patch = fbm(v.x * 3, v.y * 3, v.z * 3, 3, 95) * 0.5 + 0.5;
     col.copy(DUST).lerp(DUST_DARK, THREE.MathUtils.smoothstep(patch, 0.45, 0.75) * 0.7);
-    col.lerp(FLOOR, craterFloor(v) * 0.6);
-    col.multiplyScalar(0.88 + grain * 0.24);
+    col.lerp(FLOOR, craterFloor(v) * 0.75);
+    col.multiplyScalar(0.8 + grain * 0.4);
     colors.set([col.r, col.g, col.b], i * 3);
     v.multiplyScalar(MOON_RADIUS + moonHeight(v));
     pos.setXYZ(i, v.x, v.y, v.z);
   }
   geo.setAttribute('color', new THREE.BufferAttribute(colors, 3));
   geo.computeVertexNormals();
-  const ground = new THREE.Mesh(geo, new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 1, fog: false }));
+  const ground = new THREE.Mesh(geo, new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 1, fog: false, flatShading: true }));
   ground.receiveShadow = true;
   ground.castShadow = true;
   root.add(ground);

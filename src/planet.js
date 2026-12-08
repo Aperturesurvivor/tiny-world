@@ -122,12 +122,30 @@ export function buildTerrain() {
 }
 
 const _up = new THREE.Vector3(0, 1, 0);
+const _s1 = new THREE.Vector3();
+const _s2 = new THREE.Vector3();
+const _s3 = new THREE.Vector3();
+
+// How far the ground mesh lies below the exact height here. The mesh is flat
+// between vertices (~1.1 m apart), so on ridges it cuts below the noise
+// surface; plants placed at the exact height would float.
+export function meshSag(d, h = terrainHeight(d)) {
+  tangentBasis(d, _s1, _s2);
+  const e = 0.6 / RADIUS;
+  let avg = 0;
+  for (const [a, b] of [[e, 0], [-e, 0], [0, e], [0, -e]]) {
+    _s3.copy(d).addScaledVector(_s1, a).addScaledVector(_s2, b).normalize();
+    avg += terrainHeight(_s3);
+  }
+  return Math.max(0, h - avg / 4) * 1.2;
+}
 
 function placeOnSurface(d, sink, scale, yaw, out) {
   const q = new THREE.Quaternion().setFromUnitVectors(_up, d);
   const qy = new THREE.Quaternion().setFromAxisAngle(_up, yaw);
   q.multiply(qy);
-  const p = d.clone().multiplyScalar(surfaceRadius(d) - sink);
+  const h = terrainHeight(d);
+  const p = d.clone().multiplyScalar(RADIUS + h - sink - meshSag(d, h));
   out.compose(p, q, scale);
   return out;
 }

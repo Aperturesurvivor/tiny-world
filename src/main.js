@@ -18,6 +18,7 @@ import { GrassField } from './grassfield.js';
 import { Body, dominantBody } from './bodies.js';
 import { buildMoon, moonHeight, MOON_RADIUS } from './moon.js';
 import { terrainHeight } from './planet.js';
+import { Avatar } from './avatar.js';
 import { EffectComposer } from 'three/addons/postprocessing/EffectComposer.js';
 import { RenderPass } from 'three/addons/postprocessing/RenderPass.js';
 import { UnrealBloomPass } from 'three/addons/postprocessing/UnrealBloomPass.js';
@@ -38,7 +39,28 @@ const camera = new THREE.PerspectiveCamera(70, window.innerWidth / window.innerH
 
 // Post: bloom only on very bright pixels (sun, fire, water glints), then tone map.
 const composer = new EffectComposer(renderer);
-composer.addPass(new RenderPass(scene, camera));
+// Two passes share one depth buffer: first the sky and far bodies (lit by a
+// plain sun), then the body you are on (lit by the local sun with sunset,
+// night and shadows). So a far planet is lit by the sun even when it is
+// night where you stand.
+const LOCAL = 0;
+const FAR = 1;
+class LayerPass extends RenderPass {
+  constructor(layer, clear) {
+    super(scene, camera);
+    this.layer = layer;
+    this.clear = clear;
+  }
+  render(...args) {
+    camera.layers.set(this.layer);
+    super.render(...args);
+  }
+}
+composer.addPass(new LayerPass(FAR, true));
+composer.addPass(new LayerPass(LOCAL, false));
+function setLayer(obj, layer) {
+  obj.traverse((o) => o.layers.set(layer));
+}
 const bloom = new UnrealBloomPass(new THREE.Vector2(window.innerWidth, window.innerHeight), 0.5, 0.55, 1.35);
 composer.addPass(bloom);
 composer.addPass(new OutputPass());
@@ -50,27 +72,31 @@ const north = new THREE.Vector3();
 tangentBasis(spawnDir, east, north);
 
 const fireDir = spawnDir.clone().addScaledVector(north, 3.6 / RADIUS).normalize();
+const homeRoot = new THREE.Group();
+scene.add(homeRoot);
 const terrain = buildTerrain();
-scene.add(terrain);
+homeRoot.add(terrain);
 const water = buildWater();
-scene.add(water.mesh);
+homeRoot.add(water.mesh);
 const { group: scatter, colliders } = buildScatter(7, fireDir, 6);
-scene.add(scatter);
+homeRoot.add(scatter);
 
 const fire = buildCampfire(fireDir);
-scene.add(fire.group);
+homeRoot.add(fire.group);
 colliders.push({ kind: 'tree', p: fireDir.clone().multiplyScalar(surfaceRadius(fireDir)), r: 0.6 });
 
 const grassField = new GrassField(fireDir, 1.4);
-scene.add(grassField.group);
+homeRoot.add(grassField.group);
 
 const clouds = buildClouds();
-scene.add(clouds.group);
+homeRoot.add(clouds.group);
 
 const sky = buildSky();
 scene.add(sky.mesh);
 const celestial = buildCelestial();
 scene.add(celestial.group);
+setLayer(sky.mesh, FAR);
+setLayer(celestial.group, FAR);
 
 // --- Light -----------------------------------------------------------------
 const sun = new THREE.DirectionalLight(0xffffff, 3);
@@ -90,6 +116,13 @@ scene.add(sun, sun.target);
 const hemi = new THREE.HemisphereLight(0xaaccff, 0x332a20, 1.0);
 scene.add(hemi);
 
+// Lights for far bodies (and the far giant): plain sunlight plus a little fill.
+const farSun = new THREE.DirectionalLight(0xfff4e6, 3.0);
+farSun.layers.set(FAR);
+const farFill = new THREE.AmbientLight(0x8a96b0, 0.45);
+farFill.layers.set(FAR);
+scene.add(farSun, farSun.target, farFill);
+
 // --- Solar system ----------------------------------------------------------
 // Home stays at the world origin; its day is the sky turning around it.
 // The sun is far away along sunDir (drawn by the sky, lights everything).
@@ -102,6 +135,7 @@ const home = new Body({
   heightFn: terrainHeight,
   waterRadius,
   colliders,
+  root: homeRoot,
   atmosphere: true,
 });
 const moonParts = buildMoon();
@@ -137,6 +171,14 @@ moon.velocity.set(0, 0, 0);
 
 // --- Player ----------------------------------------------------------------
 const player = new Player(camera, home);
+const avatar = new Avatar();
+scene.add(avatar.group);
+let layersFor = null;
+function updateLayers() {
+  if (layersFor === player.body) return;
+  layersFor = player.body;
+  for (const b of bodies) setLayer(b.root, b === player.body ? LOCAL : FAR);
+}
 player.spawn(spawnDir, fire.group.position);
 grassField.rebuildNow(player.pos);
 
@@ -171,8 +213,8 @@ function updateSky(dt) {
   const dip = Math.sqrt(Math.max(0, 1 - (horizonR / Math.max(eyeR, horizonR)) ** 2));
   const sunUp = sunDir.dot(up) + dip;
   const { day, dusk } = skyFactors(sunUp);
-  // Air: 1 near home, fading out with height; none on the moon.
-  const atm = body.atmosphere ? 1 - THREE.MathUtils.smoothstep(eyeR - RADIUS, 90, 420) : 0;
+  // Air: 1 near home, gone just above the clouds (48-74 m); none on the moon.
+  const atm = body.atmosphere ? 1 - THREE.MathUtils.smoothstep(eyeR - RADIUS, 60, 160) : 0;
 
   sky.mesh.position.copy(camera.position);
   sky.uniforms.uUp.value.copy(up);
@@ -200,6 +242,8 @@ function updateSky(dt) {
   sun.position.copy(player.worldPos).addScaledVector(sunDir, 150);
   sun.target.position.copy(player.worldPos);
   sun.castShadow = sunStrength > 0.01;
+  farSun.position.copy(sunDir).multiplyScalar(1000);
+  farSun.target.position.set(0, 0, 0);
 
   hemi.position.copy(up);
   hemi.color.setRGB(0.07, 0.09, 0.18).lerp(tmpColor.setRGB(0.55, 0.68, 0.95), day);
@@ -215,8 +259,11 @@ function updateSky(dt) {
   const wu = water.uniforms;
   wu.uTime.value = waterTime;
   wu.uSun.value.copy(sunDir);
+  const homeFar = body !== home;
   wu.uSunColor.value.copy(sun.color).multiplyScalar(sun.intensity / 3.2);
+  if (homeFar) wu.uSunColor.value.copy(white);
   wu.uAmbient.value.copy(hemi.color).multiplyScalar(hemi.intensity * 0.55);
+  if (homeFar) wu.uAmbient.value.setRGB(0.18, 0.2, 0.26);
   wu.uSkyColor.value.copy(fog);
 
   // Clouds share the light.
@@ -225,6 +272,11 @@ function updateSky(dt) {
   cu.uSunColor.value.copy(sun.color).multiplyScalar(sunStrength);
   cu.uAmbient.value.setRGB(0.045, 0.055, 0.1).lerp(tmpColor.setRGB(0.6, 0.67, 0.8), day);
   cu.uDusk.value.copy(PALETTE.dusk).multiplyScalar(dusk * 0.55);
+  if (homeFar) {
+    cu.uSunColor.value.copy(white);
+    cu.uAmbient.value.setRGB(0.12, 0.13, 0.17);
+    cu.uDusk.value.setRGB(0, 0, 0);
+  }
 
   // Under water: close blue haze.
   const camDir = tmpDir.copy(camera.position).normalize();
@@ -358,6 +410,7 @@ window.addEventListener('keydown', (e) => {
   if (e.code === 'BracketLeft') dayAngle -= 0.15;
   if (e.code === 'BracketRight') dayAngle += 0.15;
   if (e.code === 'KeyT') timeScale = timeScale === 0 ? 1 : 0;
+  if (e.code === 'KeyV') player.thirdPerson = !player.thirdPerson;
 });
 window.addEventListener('keyup', (e) => player.keys.delete(e.code));
 window.addEventListener('blur', () => player.keys.clear());
@@ -381,7 +434,17 @@ function step(dt) {
   player.waterTime = waterTime;
   placeMoon(dt);
   player.switchBody(dominantBody(bodies, player.worldPos));
+  updateLayers();
   player.update(dt);
+  avatar.group.position.copy(player.worldPos);
+  avatar.group.quaternion.copy(player.modelQuat);
+  avatar.animate(dt, {
+    phase: player.bobPhase,
+    amp: player.bobAmp,
+    air: !player.grounded && !player.swimming,
+    thrust: player.thrusting,
+    firstPerson: !player.thirdPerson,
+  });
   if (player.body === home && player.altitude() < 60) grassField.update(player.pos);
   updateSky(dt);
   fire.update(dt);

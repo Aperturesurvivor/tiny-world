@@ -38,6 +38,8 @@ const _back = new THREE.Vector3();
 const _look = new THREE.Vector3();
 const _thrust = new THREE.Vector3();
 const _cam = new THREE.Vector3();
+const _axis = new THREE.Vector3();
+const _qa = new THREE.Quaternion();
 const _m = new THREE.Matrix4();
 const _q = new THREE.Quaternion();
 const _qp = new THREE.Quaternion();
@@ -71,6 +73,8 @@ export class Player {
     this.waterTime = 0;
     this.worldPos = new THREE.Vector3();
     this.worldUp = new THREE.Vector3(0, 1, 0);
+    this.modelQuat = new THREE.Quaternion(); // world orientation of the body model (yaw only)
+    this.thirdPerson = false;
   }
 
   spawn(dir, faceToward) {
@@ -114,8 +118,7 @@ export class Player {
     const body = this.body;
     const radial = _radial.copy(this.pos).normalize();
     const g = body.gravityAt(this.pos);
-    // The view turns to the new "down" smoothly (fast on the ground, slowly in flight).
-    this.up.lerp(radial, 1 - Math.exp(-(this.grounded ? 20 : 2.5) * dt)).normalize();
+    this.alignUp(radial, dt);
     const up = this.up;
     this.forward.addScaledVector(up, -this.forward.dot(up)).normalize();
     _right.crossVectors(this.forward, up).normalize();
@@ -299,6 +302,22 @@ export class Player {
     this.updateCamera(dt, newUp, running, moving);
   }
 
+  // Turn the view's "up" toward the body's radial up as one rotation, applied to
+  // the look direction too, so the view never spins or flips. Snappy on the
+  // ground, gentle high up (space feels free), faster as you come in to land.
+  alignUp(radial, dt) {
+    const angle = this.up.angleTo(radial);
+    if (angle < 1e-5) return;
+    const alt = this.grounded ? 0 : this.altitude();
+    const rate = this.grounded ? 20 : THREE.MathUtils.lerp(6, 0.3, THREE.MathUtils.smoothstep(alt, 4, 70));
+    const step = Math.min(angle, Math.max(angle * (1 - Math.exp(-rate * dt)), 0.05 * dt));
+    _axis.crossVectors(this.up, radial);
+    if (_axis.lengthSq() < 1e-10) _axis.crossVectors(this.up, this.forward); // exactly upside down
+    _qa.setFromAxisAngle(_axis.normalize(), step);
+    this.up.applyQuaternion(_qa).normalize();
+    this.forward.applyQuaternion(_qa);
+  }
+
   pushOut(dx, min, up) {
     if (dx >= min || dx < 1e-5) return;
     this.pos.addScaledVector(_diff, (min - dx) / dx);
@@ -339,10 +358,20 @@ export class Player {
       .copy(this.pos)
       .addScaledVector(radial, EYE + bob - this.landDip)
       .addScaledVector(_right, sway);
+    if (this.thirdPerson) {
+      // Behind and a little above the head, along the look direction.
+      _look.copy(this.forward).multiplyScalar(Math.cos(this.pitch)).addScaledVector(up, Math.sin(this.pitch));
+      _cam.addScaledVector(_look, -4.2).addScaledVector(up, 0.5);
+      // Keep the camera above the ground.
+      const cr = _cam.length();
+      const minR = this.body.surfaceRadius(_diff.copy(_cam).normalize()) + 0.5;
+      if (cr < minR) _cam.setLength(minR);
+    }
     this.camera.position.copy(this.body.toWorldPoint(_cam));
     _back.copy(this.forward).negate();
     _m.makeBasis(_right, up, _back);
     _q.setFromRotationMatrix(_m);
+    this.modelQuat.copy(this.body.quaternion).multiply(_q);
     _qp.setFromAxisAngle(_x, this.pitch);
     _qr.setFromAxisAngle(_z, this.roll);
     this.camera.quaternion.copy(this.body.quaternion).multiply(_q).multiply(_qp).multiply(_qr);
