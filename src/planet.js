@@ -53,9 +53,12 @@ const SAND_LIGHT = new THREE.Color('#e9dcb2');
 const GRASS_A = new THREE.Color('#5d8a3a');
 const GRASS_B = new THREE.Color('#8aa64a');
 const MEADOW = new THREE.Color('#b2b35a');
-const ROCK = new THREE.Color('#7b7368');
-const ROCK_DARK = new THREE.Color('#544e48');
+const ROCK = new THREE.Color('#6a635b');
+const ROCK_DARK = new THREE.Color('#3f3935');
 const SNOW = new THREE.Color('#f2f0ea');
+const ROCK_WARM = new THREE.Color('#7a6650');
+const ROCK_LIGHT = new THREE.Color('#8f877c');
+const SCREE = new THREE.Color('#9a9283');
 const FOREST_FLOOR = new THREE.Color('#3f6330');
 
 export function buildTerrain() {
@@ -78,6 +81,7 @@ export function buildTerrain() {
 
   const normal = geo.attributes.normal;
   const colors = new Float32Array(pos.count * 3);
+  const rockAttr = new Float32Array(pos.count);
   const n = new THREE.Vector3();
   const col = new THREE.Color();
   const tmp = new THREE.Color();
@@ -107,21 +111,50 @@ export function buildTerrain() {
     }
     const rockiness = 1 - THREE.MathUtils.smoothstep(slope + (patch - 0.5) * 0.06, 0.72, 0.93);
     const high = THREE.MathUtils.smoothstep(h, 14, 22);
-    tmp.copy(ROCK).lerp(ROCK_DARK, grain);
-    col.lerp(tmp, Math.max(rockiness, high * 0.85));
-    const snow = THREE.MathUtils.smoothstep(h + patch * 4, 26, 30) * THREE.MathUtils.smoothstep(slope, 0.7, 0.85);
+    const rockAmt = Math.max(rockiness, high * 0.85);
+    // Rock: layered bands that wobble with the land, warm and cool tones,
+    // lighter along ridge lines.
+    const band = Math.sin(h * 1.25 + patch * 5.0 + grain * 1.5) * 0.5 + 0.5;
+    const ridge = 1 - Math.abs(fbm(v.x * 3.1 + 9.2, v.y * 3.1, v.z * 3.1 - 4.4, 4, 23));
+    tmp.copy(ROCK).lerp(ROCK_WARM, THREE.MathUtils.smoothstep(patch, 0.45, 0.8) * 0.6);
+    tmp.lerp(ROCK_DARK, THREE.MathUtils.smoothstep(band, 0.5, 0.85) * 0.75 + grain * 0.15);
+    tmp.lerp(ROCK_LIGHT, THREE.MathUtils.smoothstep(ridge, 0.82, 0.97) * 0.6);
+    // Loose stone at the foot of steep ground.
+    const scree = THREE.MathUtils.smoothstep(rockiness, 0.15, 0.45) * (1 - THREE.MathUtils.smoothstep(rockiness, 0.55, 0.85)) * (h > SEA + 1.5 ? 1 : 0);
+    col.lerp(SCREE, scree * 0.55 * (0.6 + grain * 0.4));
+    col.lerp(tmp, rockAmt);
+    rockAttr[i] = THREE.MathUtils.smoothstep(rockAmt, 0.35, 0.8);
+    // Snow caps with an uneven line; high up it also clings to steeper rock.
+    const snowLine = h + (patch - 0.5) * 7 + (grain - 0.5) * 2;
+    const snowSlope = THREE.MathUtils.lerp(0.78, 0.5, THREE.MathUtils.smoothstep(h, 28, 36));
+    const snow = THREE.MathUtils.smoothstep(snowLine, 25, 28.5) * THREE.MathUtils.smoothstep(slope, snowSlope - 0.12, snowSlope);
     col.lerp(SNOW, snow);
+    if (snow > 0.5) rockAttr[i] *= 0.4;
     col.multiplyScalar(0.9 + grain * 0.2);
     colors[i * 3] = col.r;
     colors[i * 3 + 1] = col.g;
     colors[i * 3 + 2] = col.b;
   }
   geo.setAttribute('color', new THREE.BufferAttribute(colors, 3));
+  geo.setAttribute('aRock', new THREE.BufferAttribute(rockAttr, 1));
 
-  const mesh = new THREE.Mesh(
-    geo,
-    new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.95, metalness: 0 }),
-  );
+  const mat = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.95, metalness: 0 });
+  // Rock areas get faceted (flat) shading like the boulders and trees; grass
+  // and sand stay smooth.
+  mat.onBeforeCompile = (shader) => {
+    shader.vertexShader = 'attribute float aRock;\nvarying float vRock;\n' + shader.vertexShader.replace(
+      '#include <begin_vertex>',
+      '#include <begin_vertex>\n  vRock = aRock;',
+    );
+    shader.fragmentShader = 'varying float vRock;\n' + shader.fragmentShader.replace(
+      '#include <normal_fragment_maps>',
+      `#include <normal_fragment_maps>
+  vec3 facetN = normalize(cross(dFdx(vViewPosition), dFdy(vViewPosition)));
+  normal = normalize(mix(normal, facetN, vRock * 0.6));`,
+    );
+  };
+  mat.customProgramCacheKey = () => 'terrain-facets';
+  const mesh = new THREE.Mesh(geo, mat);
   mesh.receiveShadow = true;
   mesh.castShadow = true;
   return mesh;
@@ -266,11 +299,16 @@ export function buildScatter(seed = 7, clearDir = null, clearMeters = 7) {
 
   // Rocks
   const rockCount = 700;
+  const rockGeo = jitteredRock();
+  rockGeo.computeBoundingBox();
+  const rockTop = rockGeo.boundingBox.max.y;
+  const rockSide = (rockGeo.boundingBox.max.x - rockGeo.boundingBox.min.x + rockGeo.boundingBox.max.z - rockGeo.boundingBox.min.z) / 4;
   const rocks = new THREE.InstancedMesh(
-    jitteredRock(),
+    rockGeo,
     addWind(new THREE.MeshStandardMaterial({ color: '#ffffff', roughness: 0.95, flatShading: true }), {
       amp: 0,
       base: [-0.55, 0.45],
+      moss: true,
     }),
     rockCount,
   );
@@ -296,8 +334,8 @@ export function buildScatter(seed = 7, clearDir = null, clearMeters = 7) {
         kind: 'rock',
         p: d.clone().multiplyScalar(base),
         base,
-        r: ((s.x + s.z) / 2) * 0.92,
-        top: Math.max(0.1, s.y * 0.97 - sc * 0.25),
+        r: ((s.x + s.z) / 2) * rockSide * 0.92,
+        top: Math.max(0.1, s.y * rockTop * 0.97 - sc * 0.25),
       });
     }
     placed++;
@@ -486,20 +524,34 @@ function mergeGeometriesSimple(geos) {
 }
 
 export function jitteredRock() {
-  const geo = new THREE.IcosahedronGeometry(1, 1);
+  // A boulder: a lumpy sphere cut by a few planes, so it has flat chiselled
+  // faces and edges (and a flat-ish base), not a smooth potato.
+  const geo = new THREE.IcosahedronGeometry(1, 2);
   const p = geo.attributes.position;
   const v = new THREE.Vector3();
   const rand = mulberry32(99);
+  const cuts = [];
+  for (let i = 0; i < 7; i++) {
+    const u = rand() * 1.6 - 0.6; // mostly sideways and up
+    const t = rand() * Math.PI * 2;
+    const s = Math.sqrt(1 - u * u);
+    cuts.push({ n: new THREE.Vector3(s * Math.cos(t), u, s * Math.sin(t)), d: 0.68 + rand() * 0.18 });
+  }
+  cuts.push({ n: new THREE.Vector3(0, -1, 0), d: 0.55 }); // base
   const seen = new Map();
   for (let i = 0; i < p.count; i++) {
     v.fromBufferAttribute(p, i);
     const key = `${v.x.toFixed(3)},${v.y.toFixed(3)},${v.z.toFixed(3)}`;
     let k = seen.get(key);
     if (k === undefined) {
-      k = 0.75 + rand() * 0.45;
+      k = 0.88 + rand() * 0.2;
       seen.set(key, k);
     }
     v.multiplyScalar(k);
+    for (const c of cuts) {
+      const over = v.dot(c.n) - c.d;
+      if (over > 0) v.addScaledVector(c.n, -over);
+    }
     p.setXYZ(i, v.x, v.y, v.z);
   }
   geo.computeVertexNormals();

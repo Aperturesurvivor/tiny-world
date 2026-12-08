@@ -2,7 +2,7 @@
 // across the land because the phase depends on each plant's world position.
 export const wind = { uTime: { value: 0 } };
 
-export function addWind(mat, { amp = 0.1, height = 1, tint = false, fade = null, groundNormal = false, base = null } = {}) {
+export function addWind(mat, { amp = 0.1, height = 1, tint = false, fade = null, groundNormal = false, base = null, moss = false } = {}) {
   const a = amp.toFixed(4);
   const b = (amp * 0.6).toFixed(4);
   const hgt = height.toFixed(4);
@@ -64,6 +64,16 @@ export function addWind(mat, { amp = 0.1, height = 1, tint = false, fade = null,
             '#include <normal_fragment_begin>\n  normal = normalize(mix(normalize(vBaseUp), normal, 0.3 + 0.7 * vBaseH));',
           );
     }
+    if (moss && base) {
+      // Moss on faces that point up (patchy), after the normal is known.
+      shader.fragmentShader = shader.fragmentShader.replace(
+        '#include <normal_fragment_maps>',
+        `#include <normal_fragment_maps>
+  float mUp = dot(normalize(cross(dFdx(vViewPosition), dFdy(vViewPosition))), normalize(vBaseUp));
+  float mossK = smoothstep(0.72, 0.97, mUp) * vBaseH;
+  diffuseColor.rgb = mix(diffuseColor.rgb, vec3(0.19, 0.24, 0.1), mossK * 0.45);`,
+      );
+    }
     if (tint) {
       shader.fragmentShader =
         'varying float vWindH;\n' +
@@ -73,6 +83,6 @@ export function addWind(mat, { amp = 0.1, height = 1, tint = false, fade = null,
         );
     }
   };
-  mat.customProgramCacheKey = () => `wind-${a}-${hgt}-${tint}-${fade}-${groundNormal}-${base}`;
+  mat.customProgramCacheKey = () => `wind-${a}-${hgt}-${tint}-${fade}-${groundNormal}-${base}-${moss}`;
   return mat;
 }

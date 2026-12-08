@@ -35,7 +35,7 @@ renderer.shadowMap.enabled = true;
 renderer.shadowMap.type = THREE.PCFSoftShadowMap;
 
 const scene = new THREE.Scene();
-scene.fog = new THREE.FogExp2(PALETTE.horizonDay.clone(), 0.0028);
+scene.fog = new THREE.FogExp2(PALETTE.horizonDay.clone(), 0.0034);
 const camera = new THREE.PerspectiveCamera(70, window.innerWidth / window.innerHeight, 0.08, 9000);
 
 // Post: bloom only on very bright pixels (sun, fire, water glints), then tone map.
@@ -336,7 +336,7 @@ function updateSky(dt) {
     fog.setRGB(0.02, 0.16, 0.24).multiplyScalar(0.25 + 0.75 * day);
     scene.fog.density = 0.09;
   } else {
-    scene.fog.density = 0.0028 * atm;
+    scene.fog.density = 0.0034 * atm;
   }
 }
 
