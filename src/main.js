@@ -28,6 +28,7 @@ import { setTerrainOffset, refreshTerrain } from './planet.js';
 import { refreshWater } from './water.js';
 import { loadLayout, saveLayout, resetLayout } from './layout.js';
 import { Village } from './village.js';
+import { Interiors } from './interiors.js';
 import { makeLocal, streetDist, PLAN } from './townplan.js';
 import { ShaderPass } from 'three/addons/postprocessing/ShaderPass.js';
 import { EffectComposer } from 'three/addons/postprocessing/EffectComposer.js';
@@ -282,6 +283,9 @@ const home = new Body({
   atmosphere: true,
 });
 const bodies = [home];
+const interiors = new Interiors();
+scene.add(interiors.root);
+bodies.push(interiors.body);
 
 // --- Player ----------------------------------------------------------------
 const player = new Player(camera, home);
@@ -519,6 +523,7 @@ function updateSky(dt) {
   } else {
     scene.fog.density = 0.0034 * atm;
   }
+  return day;
 }
 
 // --- Campfire ----------------------------------------------------------------
@@ -636,7 +641,7 @@ document.addEventListener('mousemove', (e) => {
   if (document.pointerLockElement === canvas) player.look(e.movementX, e.movementY);
 });
 function toggleBuild() {
-  if (PUBLIC) return;
+  if (PUBLIC || interiors.inside) return;
   if (editor.active) {
     editor.exit();
     player.keys.clear();
@@ -707,8 +712,9 @@ function step(dt) {
     pitch: player.thirdPerson ? player.pitch : 0,
     firstPerson: !player.thirdPerson && !editor.active,
   });
-  if (player.altitude() < 60) grassField.update(player.pos);
-  updateSky(dt);
+  if (player.body === home && player.altitude() < 60) grassField.update(player.pos);
+  const day = updateSky(dt);
+  if (!editor.active) interiors.update(dt, { player, home, buildings, day });
   fire.update(dt);
   village.update(dt, east);
   clouds.group.rotateOnAxis(axis, dt * 0.004);
@@ -728,6 +734,7 @@ window.__world = {
   grid,
   buildings,
   village,
+  interiors,
   editor,
   groundEdit,
   // Layout as JSON (to copy into src/layout.json), or back to the repo's.

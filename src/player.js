@@ -203,9 +203,26 @@ export class Player {
     const fr = this.pos.length();
     for (const c of body.colliders) {
       _diff.copy(this.pos).sub(c.p);
-      if (_diff.lengthSq() > 64) continue;
+      if (_diff.lengthSq() > (c.reach || 64)) continue;
       _diff.addScaledVector(newUp, -_diff.dot(newUp));
       const dx = _diff.length();
+      if (c.kind === 'box') {
+        // Upright box (room walls, furniture): low ones are stepped onto,
+        // others push out along the side you are closest to.
+        const du = _diff.dot(c.u), dn = _diff.dot(c.n);
+        const pu = c.hu + BODY_RADIUS * 0.8 - Math.abs(du), pn = c.hn + BODY_RADIUS * 0.8 - Math.abs(dn);
+        if (pu <= 0 || pn <= 0) continue;
+        if (fr >= c.top - STEP) {
+          if (Math.abs(du) < c.hu && Math.abs(dn) < c.hn && c.top > ground) ground = c.top;
+          continue;
+        }
+        _tmp.copy(pu < pn ? c.u : c.n).multiplyScalar((pu < pn ? Math.sign(du) * pu : Math.sign(dn) * pn) || pu);
+        this.pos.add(_tmp);
+        _tmp.normalize();
+        const into = this.vel.dot(_tmp);
+        if (into < 0) this.vel.addScaledVector(_tmp, -into);
+        continue;
+      }
       if (c.kind === 'slab') {
         // Flat step top (building stairs): stand on it if not far below.
         const du = _diff.dot(c.u), dn = _diff.dot(c.n);
@@ -240,6 +257,11 @@ export class Player {
       }
     }
 
+    if (body.ceiling && this.pos.length() > body.ceiling) {
+      this.pos.setLength(body.ceiling);
+      const up = this.vel.dot(newUp);
+      if (up > 0) this.vel.addScaledVector(newUp, -up);
+    }
     const r = this.pos.length();
     const vrNow = this.vel.dot(newUp);
     const stick = this.grounded && !jumped && r - ground < 0.45 && vrNow <= 0.5;
@@ -339,6 +361,7 @@ export class Player {
       const cr = _cam.length();
       const minR = this.body.surfaceRadius(_diff.copy(_cam).normalize()) + 0.5;
       if (cr < minR) _cam.setLength(minR);
+      if (this.body.clampCam) this.body.clampCam(_cam);
     }
     this.camera.position.copy(this.body.toWorldPoint(_cam));
     _back.copy(this.forward).negate();
