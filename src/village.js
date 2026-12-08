@@ -392,9 +392,15 @@ export class Village {
       // Foot of the door stairs.
       const D = dr.p.length();
       const d0 = dr.p.clone().normalize();
-      const out = (dr.stairOut ?? 1) + 0.25;
-      const foot = d0.clone().addScaledVector(dr.n, out / D).normalize();
-      for (let x = 0; x < out; x += 0.45) this.spots.push([d0.clone().addScaledVector(dr.n, x / D).normalize(), 0.85]);
+      const [fx, fd] = dr.stairFoot ?? [0, dr.stairOut ?? 1];
+      const out = fd + 0.25;
+      const foot = d0.clone().addScaledVector(dr.u, fx / D).addScaledVector(dr.n, out / D).normalize();
+      // Keep props off the stairs: from the door to the foot.
+      const span = Math.hypot(fx, out);
+      for (let t = 0; t <= span; t += 0.45) {
+        const f = t / Math.max(span, 0.01);
+        this.spots.push([d0.clone().addScaledVector(dr.u, (fx * f) / D).addScaledVector(dr.n, Math.max(0.5, out * f) / D).normalize(), 0.85]);
+      }
       return { ...dr, foot };
     });
     this.doorFeet = doors;

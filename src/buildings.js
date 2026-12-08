@@ -655,17 +655,17 @@ export class Buildings {
     // Door stairs: a landing, then steps out from the wall down to the
     // ground (or into the water). Each step is walkable.
     this.colliders.length = 0;
-    const box = (x0, x1, d0, d1, cdir, top, col) => {
+    const box = (x0, x1, d0, d1, cdir, top, col, topCol = col.clone().multiplyScalar(1.08)) => {
       const pt = (x, d, r) => at(cdir, r).addScaledVector(u, x).addScaledVector(nrm, d);
       let bot = Infinity;
       for (const [x, d] of [[x0, d0], [x1, d0], [x0, d1], [x1, d1]]) bot = Math.min(bot, groundAt(pt(x, d, top)));
       bot -= 0.4;
       const a = (r) => pt(x0, d0, r), a2 = (r) => pt(x0, d1, r), b2 = (r) => pt(x1, d1, r), b = (r) => pt(x1, d0, r);
-      const topCol = col.clone().multiplyScalar(1.08);
       quad(out.detail, a(top), a2(top), b2(top), b(top), topCol);
       quad(out.detail, a2(bot), b2(bot), b2(top), a2(top), col);
       quad(out.detail, a(bot), a2(bot), a2(top), a(top), col);
       quad(out.detail, b2(bot), b(bot), b(top), b2(top), col);
+      quad(out.detail, b(bot), a(bot), a(top), b(top), col);
       this.colliders.push({
         kind: 'slab',
         p: pt((x0 + x1) / 2, (d0 + d1) / 2, top),
@@ -677,22 +677,140 @@ export class Buildings {
       });
       return bot + 0.4;
     };
-    const stairs = (cdir, r0) => {
-      const hw = 0.7;
-      const LAND = 1.0, RISE = 0.2, RUN = 0.34;
-      const g0 = box(-hw, hw, 0, LAND, cdir, r0, STONE);
-      let end = LAND;
-      if (r0 - g0 < 0.12) return end;
-      for (let k = 1; k <= 30; k++) {
+    // A thin slab with no collider (tread edges, copings).
+    const slab = (x0, x1, d0, d1, cdir, r, th, col) => {
+      const pt = (x, d, rr) => at(cdir, rr).addScaledVector(u, x).addScaledVector(nrm, d);
+      const a = (rr) => pt(x0, d0, rr), a2 = (rr) => pt(x0, d1, rr), b2 = (rr) => pt(x1, d1, rr), b = (rr) => pt(x1, d0, rr);
+      const t = r + th;
+      quad(out.detail, a(t), a2(t), b2(t), b(t), col.clone().multiplyScalar(1.1));
+      quad(out.detail, a2(r), b2(r), b2(t), a2(t), col);
+      quad(out.detail, a(r), a2(r), a2(t), a(t), col);
+      quad(out.detail, b2(r), b(r), b(t), b2(t), col);
+      quad(out.detail, b(r), a(r), a(t), b(t), col);
+    };
+    // A post from the ground (or a step) up to a height (rails).
+    const post = (x, d, cdir, r, h, w, col) => bx(out.detail, at(cdir, r).addScaledVector(u, x).addScaledVector(nrm, d), w, w, h, col);
+    // A sloping bar between two points (stair rails).
+    const bar = (p0, p1, w, col) => {
+      const ax = new THREE.Vector3().subVectors(p1, p0);
+      const s1 = new THREE.Vector3().crossVectors(ax, up).normalize().multiplyScalar(w);
+      if (s1.lengthSq() < 1e-8) s1.copy(u).multiplyScalar(w);
+      const s2 = new THREE.Vector3().crossVectors(ax, s1).normalize().multiplyScalar(w);
+      const c = (p, a, b) => p.clone().addScaledVector(s1, a).addScaledVector(s2, b);
+      for (const [a0, b0, a1, b1] of [[1, 1, -1, 1], [-1, 1, -1, -1], [-1, -1, 1, -1], [1, -1, 1, 1]])
+        quad(out.detail, c(p0, a0, b0), c(p0, a1, b1), c(p1, a1, b1), c(p1, a0, b0), col);
+    };
+
+    // Door stairs, one design per house type (palazzo: a wide flight with
+    // stone cheek walls; townhouse: iron rails; cottage: a flight that runs
+    // along the facade when there is room; fisher: narrow, rough steps;
+    // terrace: tiled treads on plastered risers). room: free facade length
+    // left and right of the door centre. Returns how far out the stairs go
+    // and where their foot is (x along the wall, d out from it).
+    const stairs = (cdir, r0, st, wcol, room) => {
+      const R = (n) => hash(st.seed, 311, n);
+      const T = st.type;
+      const hw = T === 'palazzo' ? 0.95 : T === 'fisher' ? 0.58 : T === 'townhouse' ? 0.75 : 0.68;
+      const LAND = T === 'palazzo' ? 1.15 : T === 'fisher' ? 0.85 : 0.95;
+      const RISE = T === 'palazzo' ? 0.16 : T === 'fisher' ? 0.22 : 0.19;
+      const RUN = T === 'palazzo' ? 0.4 : T === 'fisher' ? 0.3 : 0.34;
+      const tread = T === 'terrace' ? TERRACE : T === 'fisher' ? STONE_DARK.clone().lerp(STONE, 0.6) : STONE;
+      const riser = T === 'terrace' || T === 'cottage' ? wcol.clone().multiplyScalar(0.92) : tread;
+      const plastered = riser !== tread;
+      const g0 = groundAt(at(cdir, r0).addScaledVector(nrm, LAND + 0.5));
+      const drop = r0 - g0;
+      const steps = [];
+      // Landing.
+      S.surf = plastered ? SURF.plaster : null;
+      box(-hw, hw, 0, LAND, cdir, r0, riser, tread.clone().multiplyScalar(1.06));
+      S.surf = null;
+      slab(-hw - 0.03, hw + 0.03, LAND - 0.3, LAND + 0.04, cdir, r0, 0.04, tread);
+      if (drop < 0.12) return { out: LAND, foot: [0, LAND] };
+      // Cottages turn the flight along the wall when the facade has room.
+      const n = Math.min(30, Math.ceil(drop / RISE - 0.3));
+      const sideRun = n * RUN + 0.2;
+      const side = T === 'cottage' && drop > 0.35 ? (room[1] - hw > sideRun ? 1 : room[0] - hw > sideRun ? -1 : 0) : 0;
+      let end = LAND, foot = [0, LAND];
+      for (let k = 1; k <= n; k++) {
         const top = r0 - k * RISE;
-        const d0 = LAND + (k - 1) * RUN;
-        const gr = groundAt(at(cdir, top).addScaledVector(nrm, d0 + RUN / 2));
+        // Fisher steps wander a little.
+        const jx = T === 'fisher' ? (R(k) - 0.5) * 0.12 : 0;
+        const nw = T === 'fisher' ? (R(k + 40) - 0.5) * 0.1 : 0;
+        let x0, x1, d0, d1;
+        if (side) {
+          x0 = side > 0 ? hw + (k - 1) * RUN : -hw - k * RUN;
+          x1 = x0 + RUN;
+          d0 = 0;
+          d1 = LAND - 0.05;
+        } else {
+          x0 = -hw + jx - nw;
+          x1 = hw + jx + nw;
+          d0 = LAND + (k - 1) * RUN;
+          d1 = d0 + RUN;
+        }
+        const gr = groundAt(at(cdir, top).addScaledVector(u, (x0 + x1) / 2).addScaledVector(nrm, (d0 + d1) / 2));
         if (top < gr - 0.05) break;
-        box(-hw, hw, d0, d0 + RUN, cdir, top, STONE);
-        end = d0 + RUN;
+        const tc = T === 'fisher' ? tread.clone().multiplyScalar(0.92 + R(k + 80) * 0.16) : tread;
+        S.surf = plastered ? SURF.plaster : null;
+        box(x0, x1, d0, d1, cdir, top, plastered ? riser : tc, tc.clone().multiplyScalar(1.06));
+        S.surf = null;
+        // A stone tread with a nosing on the open edge.
+        if (side) slab(side > 0 ? x0 : x0 - 0.03, side > 0 ? x1 + 0.03 : x1, d0, d1 + 0.04, cdir, top, 0.04, tc);
+        else slab(x0 - 0.02, x1 + 0.02, d0 - 0.02, d1 + 0.04, cdir, top, 0.04, tc);
+        steps.push({ x0, x1, d0, d1, top, gr });
+        end = side ? LAND : d1;
+        foot = side ? [side > 0 ? x1 + 0.3 : x0 - 0.3, LAND * 0.5] : [0, d1];
         if (top - gr < RISE) break;
       }
-      return end;
+      if (!steps.length) return { out: LAND, foot };
+      const last = steps[steps.length - 1];
+      if (T === 'palazzo' && drop > 0.45) {
+        // Stone cheek walls with a coping, stepping down with the flight.
+        for (const sx of [-1, 1]) {
+          const x0 = sx < 0 ? -hw - 0.24 : hw, x1 = sx < 0 ? -hw : hw + 0.24;
+          box(x0, x1, 0, LAND, cdir, r0 + 0.45, STONE);
+          slab(x0 - 0.03, x1 + 0.03, -0.0, LAND + 0.03, cdir, r0 + 0.45, 0.07, STONE.clone().multiplyScalar(1.08));
+          for (const sp of steps) {
+            box(x0, x1, sp.d0, sp.d1, cdir, sp.top + 0.45, STONE);
+            slab(x0 - 0.03, x1 + 0.03, sp.d0, sp.d1 + 0.03, cdir, sp.top + 0.45, 0.07, STONE.clone().multiplyScalar(1.08));
+          }
+        }
+        // Ball finials at the foot.
+        for (const sx of [-1, 1]) gem(out.detail, at(cdir, last.top + 0.68).addScaledVector(u, sx * (hw + 0.12)).addScaledVector(nrm, last.d1 - 0.12), 0.11, STONE);
+      } else if ((T === 'townhouse' || T === 'terrace' || T === 'fisher') && drop > 0.4) {
+        // Iron rails: posts on each step, a sloping hand rail.
+        const H = 0.85;
+        for (const sx of T === 'fisher' ? [R(90) < 0.5 ? -1 : 1] : [-1, 1]) {
+          const x = sx * (hw - 0.06);
+          const pts = [{ d: LAND * 0.5, r: r0 }, { d: LAND - 0.1, r: r0 }, ...steps.map((sp) => ({ d: (sp.d0 + sp.d1) / 2, r: sp.top }))];
+          for (const q of pts) post(x, q.d, cdir, q.r, H, 0.018, IRON);
+          for (let j = 0; j + 1 < pts.length; j++) {
+            const a = at(cdir, pts[j].r + H).addScaledVector(u, x).addScaledVector(nrm, pts[j].d);
+            const b = at(cdir, pts[j + 1].r + H).addScaledVector(u, x).addScaledVector(nrm, pts[j + 1].d);
+            bar(a, b, 0.025, IRON);
+          }
+        }
+      } else if (T === 'cottage' && drop > 0.35) {
+        // A low plastered parapet on the open side, capped with stone.
+        const wallOf = (x0, x1, d0, d1, r) => {
+          S.surf = SURF.plaster;
+          box(x0, x1, d0, d1, cdir, r, riser);
+          S.surf = null;
+          slab(x0 - 0.02, x1 + 0.02, d0 - 0.02, d1 + 0.02, cdir, r, 0.05, STONE);
+        };
+        if (side) {
+          wallOf(-hw, hw, LAND - 0.05, LAND + 0.15, r0 + 0.5);
+          wallOf(side > 0 ? -hw - 0.2 : hw, side > 0 ? -hw : hw + 0.2, 0, LAND + 0.15, r0 + 0.5);
+          for (const sp of steps) wallOf(sp.x0, sp.x1, LAND - 0.05, LAND + 0.15, sp.top + 0.5);
+        } else {
+          for (const sx of [-1, 1]) {
+            const x0 = sx < 0 ? -hw - 0.18 : hw, x1 = sx < 0 ? -hw : hw + 0.18;
+            wallOf(x0, x1, 0, LAND, r0 + 0.4);
+            for (const sp of steps) wallOf(x0, x1, sp.d0, sp.d1, sp.top + 0.4);
+          }
+        }
+      }
+      return { out: end, foot };
     };
 
     // Orient every wall so it runs with the outside on its right; then chain
@@ -953,6 +1071,40 @@ export class Buildings {
       }
     }
 
+    // Free facade length left and right of a ground-floor wall's centre:
+    // its own half length plus straight walls of the same house that carry
+    // on in line with it.
+    const ekey = (p) => `${Math.round(p.x * 1e5)},${Math.round(p.y * 1e5)},${Math.round(p.z * 1e5)}`;
+    const ends = new Map();
+    for (const w2 of walls) {
+      if (w2.L !== 0) continue;
+      for (const p of [w2.a, w2.b]) {
+        const k = ekey(p);
+        if (!ends.has(k)) ends.set(k, []);
+        ends.get(k).push(w2);
+      }
+    }
+    const facadeRoom = (w, D) => {
+      const res = [];
+      const dir = u.clone();
+      for (const [start, sgn] of [[u.dot(w.b) < u.dot(w.a) ? w.b : w.a, -1], [u.dot(w.b) < u.dot(w.a) ? w.a : w.b, 1]]) {
+        let total = (w.a.distanceTo(w.b) * D) / 2;
+        let cur2 = w, p = start;
+        for (let guard = 0; guard < 6; guard++) {
+          const nx = (ends.get(ekey(p)) || []).find((o) => o !== cur2 && clusterOf.get(o.k) === clusterOf.get(w.k));
+          if (!nx) break;
+          const e = new THREE.Vector3().subVectors(nx.b, nx.a);
+          const l = e.length();
+          if (Math.abs(e.dot(dir)) < l * 0.97) break;
+          total += l * D;
+          p = ekey(nx.a) === ekey(p) ? nx.b : nx.a;
+          cur2 = nx;
+        }
+        res.push(total - 0.15);
+      }
+      return res;
+    };
+
     // Street in front of a wall (shops open onto streets).
     const onStreet = (cdir, D) => {
       if (!this.doorCost) return true;
@@ -1059,7 +1211,9 @@ export class Buildings {
           }
           gem(out.detail, at(cdir, r0 + 1.0).addScaledVector(u, 0.3).addScaledVector(nrm, 0.07), 0.04, IRON);
         }
-        const stairOut = stairs(cdir, r0);
+        const room = facadeRoom(w, D);
+        const sr = stairs(cdir, r0, st, col, room);
+        const stairOut = sr.out;
         const canopy = shop ? 'awning' : st.canopy;
         if (canopy === 'lean') {
           // A little roof over the door on two brackets.
@@ -1116,7 +1270,7 @@ export class Buildings {
           bx(out.detail, at(cdir, r0 + 1.55).addScaledVector(u, lx).addScaledVector(nrm, 0.04), 0.025, 0.06, 0.03, IRON, true);
           bx(out.lit, lp, 0.07, 0.07, 0.24, new THREE.Color(1, 1, 1));
         }
-        this.doors.push({ p: at(cdir, r0), n: nrm.clone(), u: u.clone(), up: up.clone(), r0, stairOut, cluster: clusterOf.get(w.k), color: w.color, shop: !!shop });
+        this.doors.push({ p: at(cdir, r0), n: nrm.clone(), u: u.clone(), up: up.clone(), r0, stairOut, stairFoot: sr.foot, cluster: clusterOf.get(w.k), color: w.color, shop: !!shop });
       } else if (shop) {
         // Shop window: a wide display with a stall riser, a striped awning
         // and a name board.
