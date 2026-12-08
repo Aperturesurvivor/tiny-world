@@ -1,13 +1,18 @@
 import * as THREE from 'three';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 import { RADIUS, SEA, terrainHeight, meshSag, meshRadius } from './planet.js';
+import { PLAN, streetSamples, distToLine, piazzaE, inPoly, streetDist } from './townplan.js';
 
-// Village life around the houses (temperate Mediterranean):
-// - dirt paths from every door to the campfire, merging like desire lines;
-// - a small paved square with a well where paths meet;
+// Village life around the houses (temperate Mediterranean), laid out by the
+// town plan (src/townplan.js):
+// - cobbled main streets, paved lanes, a stepped alley, dirt farm tracks, and
+//   a short paved spur from every door to its street;
+// - the piazza with its fountain and a water channel down the main street;
+// - the quay, the harbour pier, the breakwater, the lighthouse, the lookout;
+// - the olive grove, the orchard, the vineyard and the kitchen gardens;
 // - terracotta pots, lavender, climbing bougainvillea, barrels and crates;
 // - dry-stone walls along some paths, lamp posts that glow at night;
-// - cypress and olive trees, kitchen gardens, a wooden pier into the bay;
+// - cypress and olive trees;
 // - chimney smoke and gulls circling overhead.
 // Everything comes from the buildings, so it follows the layout.
 
@@ -16,6 +21,7 @@ const COL = {
   pathA: C('#e2cb9a'),
   pathB: C('#cdae7b'),
   cobble: C('#b89c70'),
+  grout: C('#9c8f78'),
   pave: C('#d9ccb0'),
   paveB: C('#c4b494'),
   stone: C('#d8ccb2'),
@@ -128,51 +134,6 @@ function frameAt(d, hint, r, sx, sy, sz, out = new THREE.Matrix4()) {
   return out;
 }
 
-// Min-heap for path search.
-class Heap {
-  constructor() {
-    this.k = [];
-    this.v = [];
-  }
-  get size() {
-    return this.k.length;
-  }
-  push(key, val) {
-    const k = this.k, v = this.v;
-    let i = k.length;
-    k.push(key);
-    v.push(val);
-    while (i > 0) {
-      const p = (i - 1) >> 1;
-      if (k[p] <= k[i]) break;
-      [k[p], k[i]] = [k[i], k[p]];
-      [v[p], v[i]] = [v[i], v[p]];
-      i = p;
-    }
-  }
-  pop() {
-    const k = this.k, v = this.v;
-    const top = v[0];
-    const lk = k.pop(), lv = v.pop();
-    if (k.length) {
-      k[0] = lk;
-      v[0] = lv;
-      let i = 0;
-      for (;;) {
-        const l = i * 2 + 1, r = l + 1;
-        let m = i;
-        if (l < k.length && k[l] < k[m]) m = l;
-        if (r < k.length && k[r] < k[m]) m = r;
-        if (m === i) break;
-        [k[m], k[i]] = [k[i], k[m]];
-        [v[m], v[i]] = [v[i], v[m]];
-        i = m;
-      }
-    }
-    return top;
-  }
-}
-
 // Emissive that is on only at night (sun below the local horizon).
 function nightGlow(mat, sunDir, key) {
   mat.onBeforeCompile = (s) => {
@@ -195,8 +156,9 @@ const MASK_CELL = 0.02; // unit sphere (about 2.8 m)
 const mkey = (x, y, z) => (x + 64) * 16384 + (y + 64) * 128 + (z + 64);
 
 export class Village {
-  constructor({ grid, buildings, fireDir, sunDir, terrain }) {
+  constructor({ grid, buildings, fireDir, sunDir, terrain, local }) {
     TERRAIN = terrain;
+    this.local = local;
     this.grid = grid;
     this.buildings = buildings;
     this.fireDir = fireDir.clone();
@@ -278,6 +240,7 @@ export class Village {
     if (this.onPath(d, rad + path)) return false;
     if (this.inBuilding(d, Math.max(0, rad + bld))) return false;
     if (this.taken(d, rad)) return false;
+    for (const n of this.channelPts || []) if (n.distanceTo(d) * RADIUS < rad + 0.3) return false;
     return true;
   }
 
@@ -298,15 +261,22 @@ export class Village {
     this.pathCol = [];
     this.pathNrm = [];
 
+    this.cobbles = [];
+    this.cobbleCells = new Set();
+    // The channel first, so cobbles keep clear of it.
+    this.channelPts = streetSamples(PLAN.channel, 0.35).map(([x, y]) => this.local.dir(x, y));
+
     const routes = this.buildPaths();
     this.drawPaths(routes);
-    this.placeSquare(routes);
+    this.placeSquare();
     this.placePiers();
+    this.placeHarbour();
     this.placeDoorProps();
     this.placeWallPlants();
     this.placeLampsAndWalls(routes);
-    this.placeGardens();
+    this.placeAreas();
     this.placeTrees();
+    this.buildCobbles();
 
     const pg = new THREE.BufferGeometry();
     pg.setAttribute('position', new THREE.Float32BufferAttribute(this.pathPos, 3));
@@ -325,124 +295,59 @@ export class Village {
     for (const c of this.group.children) c.frustumCulled = false;
   }
 
-  // Routes from each door to the campfire over the grid corners. Later
-  // routes stop where they meet earlier ones, and walking on a path is
-  // cheaper, so paths merge.
+  // --- Streets -----------------------------------------------------------------
+  // The town plan's streets, plus a short paved spur from every door to the
+  // nearest street (doors face the streets, so spurs are short).
   buildPaths() {
-    const g = this.grid;
-    const pos = g.pos;
-    const P = (v, o = new THREE.Vector3()) => g.point(v, o);
-    const H = new Map();
-    const hOf = (v) => {
-      let h = H.get(v);
-      if (h === undefined) {
-        h = terrainHeight(P(v, _tmpA));
-        H.set(v, h);
-      }
-      return h;
-    };
-    const nearB = new Set();
-    for (const v of this.occ) for (const w of g.neighbors[v]) nearB.add(w);
-    const fireV = g.find(this.fireDir);
-    const net = new Set([fireV]);
-    const edgeUse = new Map();
-    const ek = (a, b) => (a < b ? a * 1e6 + b : b * 1e6 + a);
-    const routes = [];
-    const doors = this.buildings.doors
-      .map((dr) => {
-        // Foot of the door stairs.
-        const D = dr.p.length();
-        const d0 = dr.p.clone().normalize();
-        const out = (dr.stairOut ?? 1) + 0.25;
-        const foot = d0.clone().addScaledVector(dr.n, out / D).normalize();
-        for (let x = 0; x < out; x += 0.45) this.spots.push([d0.clone().addScaledVector(dr.n, x / D).normalize(), 0.85]);
-        // A pier only where the stairs end in water that gets deep ahead.
-        const ahead = foot.clone().addScaledVector(dr.n, 7 / D).normalize();
-        const pier = terrainHeight(foot) < SEA + 0.3 && terrainHeight(ahead) < SEA - 0.8;
-        return { ...dr, foot, pier, dist: foot.distanceTo(this.fireDir) };
-      })
-      .sort((a, b) => a.dist - b.dist);
+    const L = this.local;
+    const doors = this.buildings.doors.map((dr) => {
+      // Foot of the door stairs.
+      const D = dr.p.length();
+      const d0 = dr.p.clone().normalize();
+      const out = (dr.stairOut ?? 1) + 0.25;
+      const foot = d0.clone().addScaledVector(dr.n, out / D).normalize();
+      for (let x = 0; x < out; x += 0.45) this.spots.push([d0.clone().addScaledVector(dr.n, x / D).normalize(), 0.85]);
+      return { ...dr, foot };
+    });
     this.doorFeet = doors;
-
+    const routes = PLAN.streets.map((st) => ({ kind: st.kind, w: st.w, name: st.name, pts: st.pts.map(([x, y]) => L.dir(x, y)) }));
+    const town = PLAN.streets.filter((s) => s.kind !== 'track');
+    const pz = PLAN.piazza;
     for (const dr of doors) {
-      if (dr.pier) continue; // stairs into the bay: a pier instead
-      let start = g.find(dr.foot);
-      if (this.occ.has(start)) {
-        let best = -1, bd = Infinity;
-        for (const w of g.neighbors[start]) {
-          if (this.occ.has(w)) continue;
-          const dd = P(w).distanceTo(dr.foot);
-          if (dd < bd) (bd = dd), (best = w);
-        }
-        if (best < 0) continue;
-        start = best;
+      const [fx, fy] = L.loc(dr.foot);
+      const e = piazzaE(fx, fy);
+      if (e < 1.02) continue; // already on the piazza
+      let best = null;
+      for (const st of town) {
+        const r = distToLine(fx, fy, st.pts);
+        const d = r.d - st.w / 2;
+        if (!best || d < best.d) best = { d, px: r.px, py: r.py, w: st.w };
       }
-      // Dijkstra until any network corner.
-      const dist = new Map([[start, 0]]);
-      const prev = new Map();
-      const heap = new Heap();
-      heap.push(0, start);
-      let hit = -1, n = 0;
-      while (heap.size && n < 9000) {
-        const v = heap.pop();
-        n++;
-        if (net.has(v)) {
-          hit = v;
-          break;
-        }
-        const dv = dist.get(v);
-        const hv = hOf(v);
-        for (const w of g.neighbors[v]) {
-          if (this.occ.has(w)) continue;
-          const hw = hOf(w);
-          if (hw < SEA + 0.5) continue;
-          const len =
-            Math.hypot(pos[v * 3] - pos[w * 3], pos[v * 3 + 1] - pos[w * 3 + 1], pos[v * 3 + 2] - pos[w * 3 + 2]) * RADIUS;
-          const slope = Math.abs(hw - hv) / len;
-          if (slope > 0.6) continue;
-          let c = len * (1 + slope * 5) * (0.85 + hash(Math.min(v, w), Math.max(v, w)) * 0.3);
-          if (nearB.has(w)) c *= 1.35;
-          if (edgeUse.has(ek(v, w))) c *= 0.4;
-          const nd = dv + c;
-          if (nd < (dist.get(w) ?? Infinity)) {
-            dist.set(w, nd);
-            prev.set(w, v);
-            heap.push(nd, w);
-          }
-        }
+      // The piazza edge, if nearer.
+      const pd = (e - 1) * Math.min(pz.rx, pz.ry);
+      if (!best || pd < best.d) {
+        const k = 0.9 / e;
+        best = { d: pd, px: pz.c[0] + (fx - pz.c[0]) * k, py: pz.c[1] + (fy - pz.c[1]) * k, w: 0 };
       }
-      if (hit < 0) continue;
-      const chain = [hit];
-      while (chain[chain.length - 1] !== start) chain.push(prev.get(chain[chain.length - 1]));
-      chain.reverse();
-      for (let i = 0; i + 1 < chain.length; i++) {
-        const k = ek(chain[i], chain[i + 1]);
-        edgeUse.set(k, (edgeUse.get(k) || 0) + 1);
-        net.add(chain[i]);
-      }
-      net.add(hit);
-      routes.push({ door: dr, chain, pts: [dr.foot.clone(), ...chain.map((v) => P(v))], endsAtFire: hit === fireV });
+      if (best.d < 0.25 || best.d > 14) continue;
+      // End a little inside the street.
+      const dx = fx - best.px, dy = fy - best.py;
+      const dl = Math.hypot(dx, dy) || 1;
+      const inset = Math.max(0, best.w / 2 - 0.25);
+      routes.push({ kind: 'spur', w: 1.1, pts: [dr.foot.clone(), L.dir(best.px + (dx / dl) * inset, best.py + (dy / dl) * inset)] });
     }
-    this.edgeUse = edgeUse;
-    this.ek = ek;
-    // Junctions: corners where three or more route edges meet.
-    const deg = new Map();
-    for (const k of edgeUse.keys()) {
-      const a = Math.floor(k / 1e6), b = k % 1e6;
-      deg.set(a, (deg.get(a) || 0) + 1);
-      deg.set(b, (deg.get(b) || 0) + 1);
-    }
-    this.junctions = [...deg].filter(([, n]) => n >= 3).map(([v]) => v);
-    this.fireV = fireV;
     return routes;
   }
 
   drawPaths(routes) {
     const fireCos = Math.cos(1.9 / RADIUS);
+    const L = this.local;
+    const tang = new THREE.Vector3();
+    const side = new THREE.Vector3();
     for (const [ri, rt] of routes.entries()) {
-      // Smooth the corner chain (Chaikin), keep the ends.
+      // Round the corners (Chaikin), keep the ends.
       let pts = rt.pts;
-      for (let it = 0; it < 3; it++) {
+      for (let it = 0; it < 2; it++) {
         const o = [pts[0]];
         for (let i = 0; i + 1 < pts.length; i++) {
           const a = pts[i], b = pts[i + 1];
@@ -456,68 +361,119 @@ export class Village {
       const step = 0.35 / RADIUS;
       for (let i = 0; i + 1 < pts.length; i++) {
         const a = pts[i], b = pts[i + 1];
-        const len = a.distanceTo(b);
-        const n = Math.max(1, Math.ceil(len / step));
+        const n = Math.max(1, Math.ceil(a.distanceTo(b) / step));
         for (let j = 0; j < n; j++) samp.push(a.clone().lerp(b, j / n).normalize());
       }
       samp.push(pts[pts.length - 1].clone());
-      // Width from how many routes share the way.
-      const use = (i) => {
-        const v = rt.chain[Math.min(rt.chain.length - 1, Math.floor((i / samp.length) * rt.chain.length))];
-        const w = rt.chain[Math.min(rt.chain.length - 1, Math.floor((i / samp.length) * rt.chain.length) + 1)];
-        return this.edgeUse.get(this.ek(v, w)) || 1;
+      const track = rt.kind === 'track';
+      let rows = [];
+      let lastStep = null;
+      const flush = () => {
+        if (rows.length > 1) this.ribbon(rows, rt.kind);
+        rows = [];
       };
-      const tang = new THREE.Vector3();
-      const side = new THREE.Vector3();
-      const rows = [];
+      rt.samples = samp;
+      rt.sides = [];
       for (let i = 0; i < samp.length; i++) {
         const d = samp[i];
-        if (rt.endsAtFire && d.dot(this.fireDir) > fireCos) break;
         const a = samp[Math.max(0, i - 1)], b = samp[Math.min(samp.length - 1, i + 1)];
         tang.subVectors(b, a);
         side.crossVectors(tang, d).normalize();
-        // Narrow at the door, wider where routes share the way.
-        const t0 = Math.min(1, i / 6);
-        const hw = (0.55 + 0.16 * Math.min(use(i) - 1, 3)) * (0.75 + 0.25 * t0) * (1 + 0.14 * Math.sin(i * 0.37 + ri * 2.1));
+        rt.sides.push(side.clone());
+        const [x, y] = L.loc(d);
+        // The piazza and the campfire have their own ground.
+        if (d.dot(this.fireDir) > fireCos || piazzaE(x, y) < 0.97) {
+          flush();
+          continue;
+        }
+        let hw = rt.w / 2;
+        if (track) hw *= 1 + 0.14 * Math.sin(i * 0.37 + ri * 2.1);
+        if (rt.kind === 'spur') hw *= Math.min(1, 0.8 + i / 20);
         const row = [];
         for (const f of [-1, -0.55, 0, 0.55, 1]) {
-          const jag = Math.abs(f) === 1 ? (hash(ri, i, f + 2) - 0.5) * 0.22 : 0;
-          const q = d.clone().addScaledVector(side, (f * (hw + jag)) / RADIUS).normalize();
-          row.push(q);
+          const jag = track && Math.abs(f) === 1 ? (hash(ri, i, f + 2) - 0.5) * 0.22 : 0;
+          row.push(d.clone().addScaledVector(side, (f * (hw + jag)) / RADIUS).normalize());
         }
         rows.push(row);
         this.markMask(d, hw);
-        // Stones along the edges.
-        if (hash(ri, i, 7) < 0.07) {
-          const s = hash(ri, i, 8) < 0.5 ? 1 : -1;
-          const q = d.clone().addScaledVector(side, (s * (hw + 0.12)) / RADIUS).normalize();
-          const sc = 0.1 + hash(ri, i, 9) * 0.14;
-          this.flat.add(G.rock, frameAt(q, side, groundR(q) - sc * 0.3, sc * 1.3, sc * 0.7, sc), hash(ri, i, 10) < 0.5 ? COL.stone : COL.stoneB);
+        if (track) {
+          // Stones along the edges.
+          if (hash(ri, i, 7) < 0.07) {
+            const s = hash(ri, i, 8) < 0.5 ? 1 : -1;
+            const q = d.clone().addScaledVector(side, (s * (hw + 0.12)) / RADIUS).normalize();
+            const sc = 0.1 + hash(ri, i, 9) * 0.14;
+            this.flat.add(G.rock, frameAt(q, side, groundR(q) - sc * 0.3, sc * 1.3, sc * 0.7, sc), hash(ri, i, 10) < 0.5 ? COL.stone : COL.stoneB);
+          }
+        } else if (rt.kind === 'main') {
+          // Cobbles across the street.
+          for (let o = -hw + 0.16; o <= hw - 0.15; o += 0.3) {
+            const q = d.clone().addScaledVector(side, (o + (i & 1) * 0.15) / RADIUS).normalize();
+            this.addCobble(q, tang, ri * 977 + i * 31 + Math.round(o * 10));
+          }
+        } else if (rt.kind === 'alley') {
+          // Steps: a stone lip for every 0.2 m of climb.
+          const h = groundR(d);
+          if (lastStep === null) lastStep = h;
+          if (Math.abs(h - lastStep) > 0.2) {
+            lastStep = h;
+            this.flat.add(G.box, frameAt(d, side, h - 0.16, hw * 2 + 0.1, 0.24, 0.16), hash(ri, i, 11) < 0.5 ? COL.stone : COL.stoneB);
+          }
         }
       }
-      this.ribbon(rows);
-      rt.samples = samp;
+      flush();
     }
   }
 
+  // One cobble (instanced later); skips spots that already have one.
+  addCobble(q, hint, seed) {
+    const S = 0.27 / RADIUS;
+    const k = Math.floor(q.x / S) + "," + Math.floor(q.y / S) + "," + Math.floor(q.z / S);
+    if (this.cobbleCells.has(k)) return;
+    for (const n of this.channelPts || []) if (n.distanceTo(q) * RADIUS < 0.32) return;
+    this.cobbleCells.add(k);
+    this.cobbles.push([q.clone(), hint.clone(), seed]);
+  }
+  buildCobbles() {
+    const cob = new THREE.CylinderGeometry(1, 0.85, 1, 6).translate(0, 0.5, 0);
+    const list = this.cobbles;
+    const cm = new THREE.InstancedMesh(cob, this.mats.cobble, Math.max(1, list.length));
+    const tone = [C('#d9ccb0'), C('#c9b996'), C('#e2d7c0'), C('#bcae90'), C('#cfc3a6')];
+    const m = new THREE.Matrix4();
+    for (const [j, [q, hint0, s]] of list.entries()) {
+      const sz = 0.13 + hash(s, 3) * 0.02;
+      const hint = hint0.clone().applyAxisAngle(q, hash(s, 4) * 3);
+      frameAt(q, hint, groundR(q) - 0.02, sz, 0.08 + hash(s, 5) * 0.025, sz, m);
+      cm.setMatrixAt(j, m);
+      cm.setColorAt(j, tone[Math.floor(hash(s, 6) * tone.length)]);
+    }
+    cm.count = list.length;
+    cm.receiveShadow = true;
+    this.group.add(cm);
+  }
+
   // Strip of quads between rows of ground points.
-  ribbon(rows) {
-    const vtx = (d) => {
+  ribbon(rows, kind = 'track') {
+    const pave = kind !== 'track';
+    const grout = kind === 'main';
+    const vtx = (d, edge) => {
       const r = groundR(d) + 0.03;
       this.pathPos.push(d.x * r, d.y * r, d.z * r);
       this.pathNrm.push(d.x, d.y, d.z);
-      const c = this.groundColor(d.x * r, d.y * r, d.z * r);
+      const c = grout ? COL.grout.clone() : this.groundColor(d.x * r, d.y * r, d.z * r, pave);
+      // Darker edge stones on paved streets.
+      if (pave && edge) c.multiplyScalar(0.86);
       this.pathCol.push(c.r, c.g, c.b);
     };
     for (let i = 0; i + 1 < rows.length; i++) {
       const A = rows[i], B = rows[i + 1];
       for (let j = 0; j + 1 < A.length; j++) {
-        vtx(A[j]);
-        vtx(A[j + 1]);
-        vtx(B[j + 1]);
-        vtx(A[j]);
-        vtx(B[j + 1]);
-        vtx(B[j]);
+        const e0 = j === 0, e1 = j + 1 === A.length - 1;
+        vtx(A[j], e0);
+        vtx(A[j + 1], e1);
+        vtx(B[j + 1], e1);
+        vtx(A[j], e0);
+        vtx(B[j + 1], e1);
+        vtx(B[j], e0);
       }
     }
   }
@@ -530,38 +486,40 @@ export class Village {
     return c;
   }
 
-  // A round cobbled square with a fountain at the busiest junction, and
-  // stone water channels running from it down the streets.
-  placeSquare(routes) {
-    const g = this.grid;
-    let best = -1, bs = -Infinity;
-    for (const v of this.junctions) {
-      const d = g.point(v, new THREE.Vector3());
-      const fd = d.distanceTo(this.fireDir) * RADIUS;
-      if (fd < 8) continue;
-      if (this.inBuilding(d, 3.0)) continue;
-      const s = -fd * 0.05 + hash(v) * 0.5;
-      if (s > bs) (bs = s), (best = v);
-    }
-    if (best < 0) return;
-    const c = g.point(best, new THREE.Vector3());
-    const e1 = new THREE.Vector3(), e2 = new THREE.Vector3();
-    _tmpA.set(0, 1, 0);
-    if (Math.abs(c.y) > 0.9) _tmpA.set(1, 0, 0);
-    e1.crossVectors(c, _tmpA).normalize();
-    e2.crossVectors(c, e1);
+  // The piazza: an oval of cobbles with the fountain in the middle, a stone
+  // water channel running from it down the main street, benches, pots and a
+  // few café tables.
+  placeSquare() {
+    const L = this.local;
+    const pz = PLAN.piazza;
+    const c = L.dir(PLAN.fountain[0], PLAN.fountain[1]);
+    const pc = L.dir(pz.c[0], pz.c[1]);
+    // Local east / north at the piazza.
+    const e1 = L.dir(pz.c[0] + 1, pz.c[1]).sub(pc).normalize();
+    const e2 = L.dir(pz.c[0], pz.c[1] + 1).sub(pc).normalize();
     const at = (a, r) => c.clone().addScaledVector(e1, (Math.cos(a) * r) / RADIUS).addScaledVector(e2, (Math.sin(a) * r) / RADIUS).normalize();
     const tangent = (a) => e1.clone().multiplyScalar(-Math.sin(a)).addScaledVector(e2, Math.cos(a));
-    const R0 = 4.4, RINGS = 8, SEG = 36;
-    const rimR = (k) => R0 * (1 + 0.06 * Math.sin(k * 2.3) + (hash(k, 3) - 0.5) * 0.06);
-    const GROUT = C('#9c8f78');
+    const RINGS = 10, SEG = 56;
+    const ox = (pz.c[0] - PLAN.fountain[0]), oy = (pz.c[1] - PLAN.fountain[1]);
+    // Edge of the oval, as a distance from the fountain at angle a.
+    const rimR = (a) => {
+      // Ray from the fountain to the ellipse (fountain inside it).
+      const dx = Math.cos(a) / pz.rx, dy = Math.sin(a) / pz.ry;
+      const px = -ox / pz.rx, py = -oy / pz.ry;
+      const A = dx * dx + dy * dy, B = 2 * (px * dx + py * dy), Cc = px * px + py * py - 1;
+      const k = Math.round((((a / (Math.PI * 2)) % 1) + 1) % 1 * SEG);
+      return ((-B + Math.sqrt(B * B - 4 * A * Cc)) / (2 * A)) * (1 + (hash(k % SEG, 3) - 0.5) * 0.03);
+    };
     const vtx = (d) => {
       const r = groundR(d) + 0.035;
       this.pathPos.push(d.x * r, d.y * r, d.z * r);
       this.pathNrm.push(d.x, d.y, d.z);
-      this.pathCol.push(GROUT.r, GROUT.g, GROUT.b);
+      this.pathCol.push(COL.grout.r, COL.grout.g, COL.grout.b);
     };
-    const pt = (ri, k) => at((k / SEG) * Math.PI * 2, (ri / RINGS) * rimR(k % SEG));
+    const pt = (ri, k) => {
+      const a = (k / SEG) * Math.PI * 2;
+      return at(a, (ri / RINGS) * rimR(a));
+    };
     for (let ri = 0; ri < RINGS; ri++)
       for (let k = 0; k < SEG; k++) {
         const a0 = pt(ri, k), b0 = pt(ri, k + 1), a2 = pt(ri + 1, k), b2 = pt(ri + 1, k + 1);
@@ -574,118 +532,70 @@ export class Village {
           vtx(b0);
         }
       }
-    this.markMask(c, R0);
+    // Mask the oval for grass and plants.
+    for (let ri = 0; ri <= 3; ri++)
+      for (let k = 0; k < 24; k++) {
+        const a = (k / 24) * Math.PI * 2;
+        this.markMask(at(a, (ri / 3) * rimR(a) * 0.85), 2.2);
+      }
     this.square = c;
     const r = groundR(c);
     const BASIN = 1.85;
 
-    // Channels: from the basin down the streets that leave the square
-    // going downhill (at most two), along the middle of the path.
-    const chans = [];
-    for (const rt of routes) {
-      const S = rt.samples || [];
-      let i0 = -1;
-      for (let i = 0; i < S.length; i++) if (S[i].distanceTo(c) * RADIUS < 0.8) i0 = i;
-      if (i0 < 0) continue;
-      for (const dir of [-1, 1]) {
-        const line = [];
-        for (let i = i0; i >= 0 && i < S.length; i += dir) {
-          if (S[i].distanceTo(c) * RADIUS < BASIN - 0.05) continue;
-          line.push(S[i]);
-          if (line.length > 46) break;
-        }
-        // Stop short of the ends (door stairs, campfire).
-        line.splice(Math.max(4, line.length - 5));
-        if (line.length < 14) continue;
-        const drop = terrainHeight(line[0]) - terrainHeight(line[line.length - 1]);
-        const ang = Math.atan2(line[6].clone().sub(c).dot(e2), line[6].clone().sub(c).dot(e1));
-        if (chans.some((ch) => Math.abs(Math.atan2(Math.sin(ch.ang - ang), Math.cos(ch.ang - ang))) < 0.6)) continue;
-        chans.push({ line, drop, ang });
-      }
-    }
-    chans.sort((x, y) => y.drop - x.drop);
-    chans.length = Math.min(chans.length, 2);
+    // The channel down the main street.
+    const line = streetSamples(PLAN.channel, 0.35).map(([x, y]) => L.dir(x, y));
+    this.channelPts = line;
     const flowPos = [], flowUv = [], flowN = [];
-    const nearChannel = [];
     const side = new THREE.Vector3();
-    for (const ch of chans) {
-      const L = ch.line;
-      let v = 0;
-      const rows = [];
-      for (let i = 0; i < L.length; i++) {
-        const d = L[i];
-        side.crossVectors(L[Math.min(L.length - 1, i + 1)].clone().sub(L[Math.max(0, i - 1)]), d).normalize();
-        const gr = groundR(d);
-        const p = (o, h) => {
-          const q = d.clone().addScaledVector(side, o / RADIUS).normalize();
-          return q.multiplyScalar(gr + h);
-        };
-        rows.push({ d, side: side.clone(), wl: p(-0.11, 0.05), wr: p(0.11, 0.05), v });
-        if (i < 12) nearChannel.push(d);
-        // Curb stones on both sides.
-        if (i % 1 === 0)
-          for (const sgn of [-1, 1]) {
-            const q = d.clone().addScaledVector(side, (sgn * 0.17) / RADIUS).normalize();
-            this.flat.add(G.box, frameAt(q, side.clone().cross(d), groundR(q) - 0.05, 0.12, 0.17, 0.36), hash(i, sgn + 2, 5) < 0.5 ? COL.stone : COL.stoneB);
-          }
-        if (i + 1 < L.length) v += L[i].distanceTo(L[i + 1]) * RADIUS * 0.8;
+    let v = 0;
+    const rows = [];
+    for (let i = 0; i < line.length; i++) {
+      const d = line[i];
+      side.crossVectors(line[Math.min(line.length - 1, i + 1)].clone().sub(line[Math.max(0, i - 1)]), d).normalize();
+      const gr = groundR(d);
+      const p = (o, h) => d.clone().addScaledVector(side, o / RADIUS).normalize().multiplyScalar(gr + h);
+      rows.push({ wl: p(-0.11, 0.05), wr: p(0.11, 0.05), v });
+      // Curb stones on both sides.
+      for (const sgn of [-1, 1]) {
+        const q = d.clone().addScaledVector(side, (sgn * 0.17) / RADIUS).normalize();
+        this.flat.add(G.box, frameAt(q, side.clone().cross(d), groundR(q) - 0.05, 0.12, 0.17, 0.36), hash(i, sgn + 2, 5) < 0.5 ? COL.stone : COL.stoneB);
       }
-      for (let i = 0; i + 1 < rows.length; i++) {
-        const A = rows[i], B = rows[i + 1];
-        for (const [P, U, V] of [
-          [A.wl, 0, A.v], [A.wr, 1, A.v], [B.wr, 1, B.v],
-          [A.wl, 0, A.v], [B.wr, 1, B.v], [B.wl, 0, B.v],
-        ]) {
-          flowPos.push(P.x, P.y, P.z);
-          flowUv.push(U, -V);
-          const n = P.clone().normalize();
-          flowN.push(n.x, n.y, n.z);
-        }
+      if (i + 1 < line.length) v += line[i].distanceTo(line[i + 1]) * RADIUS * 0.8;
+    }
+    for (let i = 0; i + 1 < rows.length; i++) {
+      const A = rows[i], B = rows[i + 1];
+      for (const [P, U, V] of [
+        [A.wl, 0, A.v], [A.wr, 1, A.v], [B.wr, 1, B.v],
+        [A.wl, 0, A.v], [B.wr, 1, B.v], [B.wl, 0, B.v],
+      ]) {
+        flowPos.push(P.x, P.y, P.z);
+        flowUv.push(U, -V);
+        const n = P.clone().normalize();
+        flowN.push(n.x, n.y, n.z);
       }
-      // A little drain stone at the end.
-      const e = L[L.length - 1];
-      this.flat.add(G.box, frameAt(e, side, groundR(e) - 0.05, 0.5, 0.14, 0.3), COL.stoneB);
     }
-    if (flowPos.length) {
-      const fg = new THREE.BufferGeometry();
-      fg.setAttribute('position', new THREE.Float32BufferAttribute(flowPos, 3));
-      fg.setAttribute('normal', new THREE.Float32BufferAttribute(flowN, 3));
-      fg.setAttribute('uv', new THREE.Float32BufferAttribute(flowUv, 2));
-      const fm = new THREE.Mesh(fg, this.mats.flow);
-      fm.receiveShadow = true;
-      this.group.add(fm);
-    }
+    const end = line[line.length - 1];
+    this.flat.add(G.box, frameAt(end, side, groundR(end) - 0.05, 0.5, 0.14, 0.3), COL.stoneB);
+    const fg = new THREE.BufferGeometry();
+    fg.setAttribute('position', new THREE.Float32BufferAttribute(flowPos, 3));
+    fg.setAttribute('normal', new THREE.Float32BufferAttribute(flowN, 3));
+    fg.setAttribute('uv', new THREE.Float32BufferAttribute(flowUv, 2));
+    const fm = new THREE.Mesh(fg, this.mats.flow);
+    fm.receiveShadow = true;
+    this.group.add(fm);
 
-    // Cobbles: small stone tops on a hex pattern, with gaps of grout.
-    const cob = new THREE.CylinderGeometry(1, 0.85, 1, 6).translate(0, 0.5, 0);
+    // Cobbles over the oval (hex pattern, grout between).
     const SP = 0.3;
-    const list = [];
-    for (let iy = -16; iy <= 16; iy++)
-      for (let ix = -16; ix <= 16; ix++) {
+    const N = Math.ceil((Math.max(pz.rx, pz.ry) + 2) / SP);
+    for (let iy = -N; iy <= N; iy++)
+      for (let ix = -N; ix <= N; ix++) {
         const x = (ix + (iy & 1) * 0.5) * SP + (hash(ix, iy, 1) - 0.5) * 0.05;
         const y = iy * SP * 0.866 + (hash(ix, iy, 2) - 0.5) * 0.05;
         const rr = Math.hypot(x, y);
-        const a = Math.atan2(y, x);
-        const k = Math.round((((a / (Math.PI * 2)) % 1) + 1) % 1 * SEG) % SEG;
-        if (rr > rimR(k) - 0.12 || rr < BASIN + 0.1) continue;
+        if (rr < BASIN + 0.1 || rr > rimR(Math.atan2(y, x)) - 0.12) continue;
         const q = c.clone().addScaledVector(e1, x / RADIUS).addScaledVector(e2, y / RADIUS).normalize();
-        let skip = false;
-        for (const n of nearChannel) if (n.distanceTo(q) * RADIUS < 0.32) skip = true;
-        if (!skip) list.push([q, ix, iy]);
+        this.addCobble(q, e1, 50000 + iy * 211 + ix);
       }
-    const cm = new THREE.InstancedMesh(cob, this.mats.cobble, Math.max(1, list.length));
-    const tone = [C('#d9ccb0'), C('#c9b996'), C('#e2d7c0'), C('#bcae90'), C('#cfc3a6')];
-    const m = new THREE.Matrix4();
-    for (const [j, [q, ix, iy]] of list.entries()) {
-      const sz = 0.13 + hash(ix, iy, 3) * 0.02;
-      const hint = e1.clone().applyAxisAngle(q, hash(ix, iy, 4) * 3);
-      frameAt(q, hint, groundR(q) - 0.02, sz, 0.08 + hash(ix, iy, 5) * 0.025, sz, m);
-      cm.setMatrixAt(j, m);
-      cm.setColorAt(j, tone[Math.floor(hash(ix, iy, 6) * tone.length)]);
-    }
-    cm.count = list.length;
-    cm.receiveShadow = true;
-    this.group.add(cm);
 
     // The fountain: a round basin, a pedestal, a bowl, water falling.
     const ringN = 18;
@@ -710,7 +620,7 @@ export class Village {
     this.group.add(bowlPool);
     this.flat.add(G.cyl, frameAt(c, e1, r + 1.5, 0.09, 0.55, 0.09), stoneW);
     this.smooth.add(G.ball, frameAt(c, e1, r + 2.1, 0.13, 0.13, 0.13), stoneW);
-    // Falling water: a jet from the top, and a curtain from the bowl edge.
+    // Falling water: a jet from the top, and streams from the bowl edge.
     const jet = new THREE.CylinderGeometry(0.035, 0.06, 1, 6, 1, true).translate(0, 0.5, 0);
     const stream = new THREE.CylinderGeometry(0.035, 0.05, 1, 5, 1, true).translate(0, 0.5, 0);
     const pours = [[jet, frameAt(c, e1, r + 1.52, 1, 0.55, 1)]];
@@ -722,12 +632,326 @@ export class Village {
     }
     this.colliders.push({ kind: 'tree', p: c.clone().multiplyScalar(r), r: BASIN + 0.3 });
     this.spots.push([c.clone(), BASIN + 0.4]);
-    // Benches facing the fountain, pots around the edge.
-    for (const a of [0.8, 0.8 + Math.PI]) this.bench(at(a, 3.3), tangent(a));
+    // Benches facing the fountain, pots and lemon trees around the edge.
+    for (const a of [0.35, 0.35 + Math.PI]) this.bench(at(a, 3.4), tangent(a));
+    for (let k = 0; k < 9; k++) {
+      const a = 1.1 + k * 0.62 + hash(k, 41) * 0.2;
+      const q = at(a, rimR(a) - 0.7);
+      if (this.free(q, 0.4, { path: -2.5, bld: 0.1 })) this.potPlant(q, k + 50, k % 2 === 0);
+    }
+    // Café tables with striped umbrellas, clear of the ways across.
+    let cafes = 0;
+    for (let k = 0; k < 24 && cafes < 3; k++) {
+      const a = 2.2 + k * 0.27;
+      const q = at(a, rimR(a) - 1.9);
+      const [x, y] = L.loc(q);
+      const inWay = PLAN.streets.some((st) => distToLine(x, y, st.pts).d < st.w / 2 + 1.3);
+      if (!inWay && this.free(q, 0.9, { path: -2.5, bld: 0.2 })) this.cafe(q, tangent(a), cafes++);
+    }
+  }
+
+  // A round table, two chairs and a striped umbrella.
+  cafe(q, tg, seed) {
+    const r = groundR(q);
+    this.flat.add(G.cyl, frameAt(q, tg, r, 0.05, 0.72, 0.05), COL.iron);
+    this.flat.add(G.cyl, frameAt(q, tg, r + 0.72, 0.42, 0.04, 0.42), C('#f3eee4'));
+    this.flat.add(G.cyl, frameAt(q, tg, r + 0.76, 0.025, 1.5, 0.025), COL.woodDark);
+    const stripe = [C('#d94f3a'), C('#2f6fa6'), C('#3f8a4a')][seed % 3];
+    const umb = new THREE.ConeGeometry(1.25, 0.45, 12).translate(0, 0.225, 0);
+    const col = umb.toNonIndexed();
+    this.flat.add(col, frameAt(q, tg, r + 2.05, 1, 1, 1), stripe);
+    this.flat.add(new THREE.ConeGeometry(1.26, 0.45, 12, 1, true, 0, Math.PI / 6).translate(0, 0.225, 0), frameAt(q, tg, r + 2.051, 1, 1, 1), C('#fbf8f0'));
+    for (const s of [-1, 1]) {
+      const p = q.clone().addScaledVector(tg.clone().normalize(), (s * 0.62) / RADIUS).normalize();
+      const rp = groundR(p);
+      this.flat.add(G.box, frameAt(p, tg, rp + 0.42, 0.4, 0.05, 0.4), COL.wood);
+      this.flat.add(G.box, frameAt(p.clone().addScaledVector(tg.clone().normalize(), (s * 0.2) / RADIUS).normalize(), tg, rp + 0.45, 0.05, 0.45, 0.4), COL.wood);
+      for (const [a, b] of [[-0.16, -0.16], [0.16, -0.16], [-0.16, 0.16], [0.16, 0.16]]) {
+        const leg = p.clone().addScaledVector(tg.clone().normalize(), a / RADIUS).addScaledVector(tg.clone().cross(q).normalize(), b / RADIUS).normalize();
+        this.flat.add(G.cyl5, frameAt(leg, tg, rp, 0.02, 0.43, 0.02), COL.iron);
+      }
+    }
+    this.colliders.push({ kind: 'tree', p: q.clone().multiplyScalar(r), r: 0.7 });
+    this.spots.push([q.clone(), 1.3]);
+  }
+
+  // --- Harbour and landmarks ---------------------------------------------------
+  // Wooden jetties from the plan; a rowboat at the long harbour pier.
+  placePiers() {
+    const L = this.local;
+    for (const j of PLAN.landmarks) {
+      if (j.kind !== 'jetty') continue;
+      const a = (j.ang * Math.PI) / 180;
+      const start = L.dir(j.c[0], j.c[1]);
+      const n = L.dir(j.c[0] + Math.cos(a), j.c[1] + Math.sin(a)).sub(start).normalize();
+      const u = n.clone().cross(start).normalize();
+      const deck = RADIUS + SEA + (j.deck ?? 0.45);
+      for (let k = -4; k * 0.42 < j.len; k++) {
+        const q = start.clone().addScaledVector(n, (k * 0.42) / RADIUS).normalize();
+        const top = Math.max(deck, groundR(q) + 0.05);
+        if (k < 0 && groundR(q) > deck + 0.3) continue;
+        const tone = hash(k, 77) < 0.5 ? COL.wood : COL.wood.clone().multiplyScalar(0.88);
+        this.flat.add(G.box, frameAt(q, u, top, 1.7, 0.08, 0.38), tone);
+        if (k % 5 === 0)
+          for (const s of [-0.8, 0.8]) {
+            const p = q.clone().addScaledVector(u, s / RADIUS).normalize();
+            const bot = Math.min(groundR(p), top - 1) - 0.5;
+            this.flat.add(G.cyl, frameAt(p, u, bot, 0.1, top + 0.55 - bot, 0.1), COL.woodDark);
+          }
+        this.colliders.push({ kind: 'slab', p: q.clone().multiplyScalar(top + 0.08), u: u.clone(), n: n.clone(), hu: 0.85, hn: 0.22, top: top + 0.08 });
+        this.markMask(q, 0.9);
+      }
+      if (j.len < 8) continue;
+      // A little rowboat tied at the end.
+      const bq = start.clone().addScaledVector(n, (j.len - 1.5) / RADIUS).addScaledVector(u, 1.7 / RADIUS).normalize();
+      const br = RADIUS + SEA - 0.05;
+      const m = frameAt(bq, n, br, 0.7, 0.42, 1.6);
+      this.flat.add(G.pot, m.clone().multiply(new THREE.Matrix4().makeRotationX(Math.PI)).multiply(new THREE.Matrix4().makeTranslation(0, -1, 0)), C('#3f6fa6'));
+      this.flat.add(G.box, frameAt(bq, u, br + 0.36, 1.2, 0.06, 0.3), COL.wood);
+      this.boat = { q: bq, r: br };
+    }
+  }
+
+  // The quay wall, bollards, the breakwater, the lighthouse and the lookout.
+  placeHarbour() {
+    const L = this.local;
+    const Q = PLAN.quay;
+    const edge = streetSamples(Q.edge, 0.55).map(([x, y]) => L.dir(x, y - Q.wallOut));
+    const top = RADIUS + SEA + Q.h;
+    for (let i = 0; i < edge.length; i++) {
+      const d = edge[i];
+      const tg = edge[Math.min(edge.length - 1, i + 1)].clone().sub(edge[Math.max(0, i - 1)]);
+      const tone = hash(i, 101) < 0.5 ? COL.stone : COL.stoneB;
+      this.flat.add(G.box, frameAt(d, tg, RADIUS + SEA - 2.2, 0.56, top - (RADIUS + SEA - 2.2) - 0.02, 0.7), tone);
+      this.flat.add(G.box, frameAt(d, tg, top - 0.05, 0.57, 0.16, 0.78), C('#e6dcc6'));
+      this.markMask(d, 0.6);
+      if (i % 8 === 4) {
+        const n = tg.clone().cross(d).normalize();
+        const b = d.clone().addScaledVector(n, 0.55 / RADIUS).normalize();
+        const br = groundR(b);
+        this.flat.add(G.cyl, frameAt(b, tg, br - 0.05, 0.13, 0.5, 0.13), COL.iron);
+        this.smooth.add(G.ball, frameAt(b, tg, br + 0.47, 0.16, 0.1, 0.16), COL.iron);
+        this.colliders.push({ kind: 'tree', p: b.clone().multiplyScalar(br), r: 0.2 });
+      }
+    }
+    // Crates and nets on the quay, by the pier.
+    for (let k = 0; k < 4; k++) {
+      const q = L.dir(13.6 + k * 0.8 + hash(k, 102) * 0.4, -30.6 + hash(k, 103) * 0.5);
+      if (!this.free(q, 0.4, { path: -2, bld: 0 })) continue;
+      const r = groundR(q);
+      const sz = 0.5 + hash(k, 104) * 0.15;
+      this.flat.add(G.box, frameAt(q, L.dir(1, 0).sub(this.local.dir(0, 0)), r - 0.03, sz, sz, sz), k === 2 ? C('#3f6fa6') : COL.wood);
+      this.colliders.push({ kind: 'tree', p: q.clone().multiplyScalar(r), r: 0.4 });
+      this.spots.push([q.clone(), 0.4]);
+    }
+    // Breakwater: big rough stones.
+    for (const lm of PLAN.landmarks) {
+      if (lm.kind !== 'wall') continue;
+      const S = streetSamples(lm.pts, 0.8).map(([x, y]) => L.dir(x, y));
+      for (let i = 0; i < S.length; i++) {
+        const d = S[i];
+        const tg = S[Math.min(S.length - 1, i + 1)].clone().sub(S[Math.max(0, i - 1)]);
+        const n = tg.clone().cross(d).normalize();
+        for (const o of [-0.9, 0, 0.9]) {
+          const q = d.clone().addScaledVector(n, (o + (hash(i, o + 2, 105) - 0.5) * 0.4) / RADIUS).normalize();
+          const s = 0.75 + hash(i, o + 2, 106) * 0.35 - Math.abs(o) * 0.15;
+          const bot = Math.min(groundR(q), RADIUS + SEA - 1.5);
+          const h = RADIUS + SEA + 0.9 - Math.abs(o) * 0.35 - bot;
+          this.flat.add(G.rock, frameAt(q, tg.clone().applyAxisAngle(d, hash(i, o, 107) * 3), bot + h * 0.5, s, h * 0.6, s * 0.9), hash(i, o, 108) < 0.5 ? COL.stone : COL.stoneB);
+        }
+      }
+    }
+    for (const lm of PLAN.landmarks) {
+      if (lm.kind === 'lighthouse') this.lighthouse(L.dir(lm.c[0], lm.c[1]), lm.h);
+      if (lm.kind === 'lookout') this.lookout(L.dir(lm.c[0], lm.c[1]), lm.size / 2);
+    }
+  }
+
+  lighthouse(q, H) {
+    const r = groundR(q) - 0.3;
+    const hint = this.local.dir(1, 0).sub(this.local.dir(0, 0));
+    const white = C('#f6f2ea'), red = C('#c8442e');
+    const body = new THREE.CylinderGeometry(0.95, 1.35, 1, 14).translate(0, 0.5, 0);
+    this.smooth.add(new THREE.CylinderGeometry(1.6, 1.75, 1, 14).translate(0, 0.5, 0), frameAt(q, hint, r - 0.2, 1, 0.75, 1), COL.stoneB);
+    this.smooth.add(body, frameAt(q, hint, r + 0.5, 1, H, 1), white);
+    // Red bands (a little wider than the body).
+    for (const [y0, y1] of [[0.3, 0.45], [0.62, 0.77]]) {
+      const ra = 1.35 - (1.35 - 0.95) * y0 + 0.02, rb = 1.35 - (1.35 - 0.95) * y1 + 0.02;
+      this.smooth.add(new THREE.CylinderGeometry(rb, ra, 1, 14).translate(0, 0.5, 0), frameAt(q, hint, r + 0.5 + y0 * H, 1, (y1 - y0) * H, 1), red);
+    }
+    const t = r + 0.5 + H;
+    // Gallery, railing, lantern room, cap.
+    this.flat.add(G.cyl, frameAt(q, hint, t, 1.35, 0.14, 1.35), COL.stoneB);
+    for (let k = 0; k < 12; k++) {
+      const a = (k / 12) * Math.PI * 2;
+      const p = q.clone().addScaledVector(hint, (Math.cos(a) * 1.25) / RADIUS).addScaledVector(hint.clone().cross(q), (Math.sin(a) * 1.25) / RADIUS).normalize();
+      this.flat.add(G.cyl5, frameAt(p, hint, t + 0.14, 0.025, 0.55, 0.025), COL.iron);
+    }
+    this.flat.add(new THREE.TorusGeometry(1.25, 0.03, 4, 24).rotateX(Math.PI / 2), frameAt(q, hint, t + 0.68, 1, 1, 1), COL.iron);
+    this.lamps.add(G.cyl, frameAt(q, hint, t + 0.14, 0.62, 0.95, 0.62), C('#ffffff'));
     for (let k = 0; k < 6; k++) {
-      const a = 2.2 + k * 0.95 + hash(k, 41) * 0.3;
-      const q = at(a, R0 + 0.3);
-      if (this.free(q, 0.4, { path: -0.2 })) this.potPlant(q, k + 50, k % 2 === 0);
+      const a = (k / 6) * Math.PI * 2;
+      const p = q.clone().addScaledVector(hint, (Math.cos(a) * 0.62) / RADIUS).addScaledVector(hint.clone().cross(q), (Math.sin(a) * 0.62) / RADIUS).normalize();
+      this.flat.add(G.box, frameAt(p, hint, t + 0.14, 0.06, 0.95, 0.06), COL.iron);
+    }
+    this.flat.add(new THREE.ConeGeometry(0.85, 0.75, 12).translate(0, 0.375, 0), frameAt(q, hint, t + 1.09, 1, 1, 1), red);
+    this.smooth.add(G.ball, frameAt(q, hint, t + 1.9, 0.12, 0.12, 0.12), COL.iron);
+    this.colliders.push({ kind: 'tree', p: q.clone().multiplyScalar(r + 0.3), r: 1.5 });
+    this.spots.push([q.clone(), 2]);
+    this.markMask(q, 1.8);
+  }
+
+  // A round paved terrace with a low wall, a bench and a telescope.
+  lookout(q, R) {
+    const L = this.local;
+    const [cx, cy] = L.loc(q);
+    const r = groundR(q);
+    const e1 = L.dir(cx + 1, cy).sub(q).normalize();
+    const e2 = L.dir(cx, cy + 1).sub(q).normalize();
+    const at = (a, rr) => q.clone().addScaledVector(e1, (Math.cos(a) * rr) / RADIUS).addScaledVector(e2, (Math.sin(a) * rr) / RADIUS).normalize();
+    this.flat.add(G.cyl, frameAt(q, e1, r - 0.25, R + 0.15, 0.33, R + 0.15), C('#d9ccb0'));
+    // Wall all round but the west side (where the lane comes in).
+    for (let k = 0; k < 20; k++) {
+      const a = (k / 20) * Math.PI * 2;
+      if (Math.cos(a) < -0.75) continue;
+      const p = at(a, R);
+      const tg = e1.clone().multiplyScalar(-Math.sin(a)).addScaledVector(e2, Math.cos(a));
+      this.flat.add(G.box, frameAt(p, tg, r - 0.1, 0.72, 0.8, 0.32), k % 2 ? COL.stone : COL.stoneB);
+      this.flat.add(G.box, frameAt(p, tg, r + 0.7, 0.76, 0.1, 0.4), C('#e6dcc6'));
+      if (k % 2 === 0) this.colliders.push({ kind: 'tree', p: p.clone().multiplyScalar(r), r: 0.35 });
+    }
+    // Bench facing the bay (south), telescope at the south-east.
+    this.bench(at(Math.PI / 2, 0.9), e1);
+    const tp = at(-0.9, R - 0.7);
+    const tr = groundR(tp);
+    this.flat.add(G.cyl, frameAt(tp, e1, tr, 0.05, 1.1, 0.05), COL.iron);
+    const tube = frameAt(tp, e1, tr + 1.15, 1, 1, 1).multiply(new THREE.Matrix4().makeRotationX(1.25)).multiply(new THREE.Matrix4().makeScale(0.07, 0.55, 0.07));
+    this.flat.add(G.cyl, tube, C('#b08a3e'));
+    this.markMask(q, R + 0.3);
+    this.spots.push([q.clone(), R]);
+  }
+
+  // Lamp posts along the town streets, dry-stone walls beside the tracks.
+  placeLampsAndWalls(routes) {
+    for (const [ri, rt] of routes.entries()) {
+      const S = rt.samples || [];
+      if (rt.kind === 'spur') continue;
+      const hw = rt.w / 2;
+      let lastLamp = -30;
+      let lampSide = ri % 2 ? 1 : -1;
+      let wallLeft = 0;
+      let wallSide = 1;
+      for (let i = 4; i < S.length - 4; i++) {
+        const d = S[i];
+        if (d.distanceTo(this.fireDir) * RADIUS < 4) continue;
+        const side = rt.sides[i];
+        if (rt.kind !== 'track' && (i - lastLamp) * 0.35 > 11) {
+          const q = d.clone().addScaledVector(side, (lampSide * (hw + 0.45)) / RADIUS).normalize();
+          if (this.free(q, 0.25, { path: -0.4, bld: -0.15 }) && !this.onPath(q, 0.05)) {
+            this.lamp(q, side.clone().multiplyScalar(-lampSide));
+            lastLamp = i;
+            lampSide = -lampSide;
+          }
+        }
+        if (rt.kind !== 'track') continue;
+        // Dry-stone wall: a stretch now and then.
+        if (wallLeft <= 0 && i > 10 && hash(ri, i, 6) < 0.03) {
+          wallLeft = 16 + Math.floor(hash(ri, i, 7) * 18);
+          wallSide = hash(ri, i, 8) < 0.5 ? 1 : -1;
+        }
+        if (wallLeft > 0) {
+          wallLeft--;
+          const q = d.clone().addScaledVector(side, (wallSide * (hw + 0.6)) / RADIUS).normalize();
+          if (!this.onPath(q, 0.2) && !this.inBuilding(q, 0.4) && terrainHeight(q) > SEA + 0.3 && !this.taken(q, 0.3)) {
+            const r = groundR(q);
+            const tg = S[i + 1].clone().sub(S[i - 1]);
+            const tone = hash(ri, i, 9) < 0.5 ? COL.stone : COL.stoneB;
+            this.flat.add(G.box, frameAt(q, tg, r - 0.15, 0.42, 0.62 + hash(ri, i, 10) * 0.1, 0.42), tone);
+            if (i % 2 === 0) this.colliders.push({ kind: 'tree', p: q.clone().multiplyScalar(r), r: 0.3 });
+          } else wallLeft = 0;
+        }
+      }
+    }
+  }
+
+  // Outside the town: the olive grove, the orchard, the vineyard and the
+  // kitchen gardens, as the plan draws them; cypress where it marks them.
+  placeAreas() {
+    const L = this.local;
+    for (const [ai, ar] of PLAN.areas.entries()) {
+      const xs = ar.pts.map((p) => p[0]), ys = ar.pts.map((p) => p[1]);
+      const x0 = Math.min(...xs), x1 = Math.max(...xs), y0 = Math.min(...ys), y1 = Math.max(...ys);
+      if (ar.kind === 'olive' || ar.kind === 'orchard') {
+        const sp = ar.kind === 'olive' ? 5.5 : 4.6;
+        for (let y = y0 + 1; y < y1; y += sp * 0.87)
+          for (let x = x0 + 1 + (Math.round(y / sp) & 1) * sp * 0.5; x < x1; x += sp) {
+            const jx = x + (hash(ai, x * 7, y * 3) - 0.5) * 1.4, jy = y + (hash(ai, x * 5, y * 11) - 0.5) * 1.4;
+            if (!inPoly(jx, jy, ar.pts)) continue;
+            const q = L.dir(jx, jy);
+            if (!this.free(q, 1.5, { path: 0.3, bld: 0.8, water: 0.8 })) continue;
+            this.olive(q, ai * 1000 + Math.round(jx * 13 + jy * 7), ar.kind === 'orchard');
+          }
+      } else if (ar.kind === 'vine') {
+        // Rows of vines on posts, across the slope.
+        const ang = -0.3;
+        const ux = Math.cos(ang), uy = Math.sin(ang);
+        for (let o = -20; o < 20; o += 1.9) {
+          let run = 0;
+          for (let t = -20; t < 20; t += 0.45) {
+            const x = (x0 + x1) / 2 + ux * t - uy * o, y = (y0 + y1) / 2 + uy * t + ux * o;
+            if (!inPoly(x, y, ar.pts)) {
+              run = 0;
+              continue;
+            }
+            const q = L.dir(x, y);
+            if (!this.free(q, 0.3, { path: 0.2, bld: 0.6 })) {
+              run = 0;
+              continue;
+            }
+            const r = groundR(q);
+            const tg = L.dir(x + ux, y + uy).sub(q);
+            if (run % 6 === 0) {
+              this.flat.add(G.box, frameAt(q, tg, r - 0.1, 0.07, 1.35, 0.07), COL.woodDark);
+              this.colliders.push({ kind: 'tree', p: q.clone().multiplyScalar(r), r: 0.25 });
+            }
+            const s = 0.3 + hash(ai, Math.round(x * 9), Math.round(y * 9)) * 0.1;
+            this.smooth.add(G.ball, frameAt(q, tg, r + 0.85, 0.32, s, 0.24), run % 3 ? COL.leaf : COL.leafDark);
+            if (hash(ai, x * 3, y * 7) < 0.25) this.smooth.add(G.ball, frameAt(q, tg, r + 0.6, 0.07, 0.11, 0.07), C('#6b3a6e'));
+            this.markMask(q, 0.35);
+            run++;
+          }
+        }
+      } else if (ar.kind === 'garden') {
+        let n = 0;
+        for (let y = y0 + 1.8; y < y1 - 1; y += 3.9)
+          for (let x = x0 + 1.8; x < x1 - 1; x += 3.4) {
+            const q = L.dir(x, y);
+            if (!inPoly(x, y, ar.pts) || !this.free(q, 1.9, { path: 0.2, bld: 0.5 })) continue;
+            this.garden(q, L.dir(x + 1, y).sub(q).normalize(), ai * 50 + n++);
+          }
+      }
+    }
+    for (const [i, [x, y]] of PLAN.cypress.entries()) {
+      const q = L.dir(x, y);
+      if (this.free(q, 0.6, { path: 0, bld: 0.3 })) this.cypress(q, 300 + i);
+    }
+  }
+
+  // A few more trees round the edge of the town.
+  placeTrees() {
+    const L = this.local;
+    let n = 0;
+    for (let t = 0; t < 300 && n < 16; t++) {
+      const x = -6 + hash(t, 72) * 56, y = -26 + hash(t, 73) * 40;
+      if (PLAN.areas.some((a) => inPoly(x, y, a.pts))) continue;
+      if (streetDist(x, y) < 2.5) continue;
+      const q = L.dir(x, y);
+      const cypress = hash(t, 74) < 0.5;
+      if (terrainHeight(q) > 16) continue;
+      if (!this.free(q, cypress ? 0.8 : 1.6, { path: 0.6, bld: 1.2, water: 0.8 })) continue;
+      if (cypress) this.cypress(q, t);
+      else this.olive(q, t);
+      n++;
     }
   }
 
@@ -772,44 +996,6 @@ export class Village {
     this.spots.push([q.clone(), s * 1.2]);
   }
 
-  // Wooden pier out from doors whose stairs end in the water.
-  placePiers() {
-    for (const dr of this.doorFeet || []) {
-      if (!dr.pier) continue;
-      const n = dr.n.clone();
-      const u = dr.u.clone();
-      const len = 9;
-      const deck = RADIUS + SEA + 0.45;
-      for (let k = 0; k * 0.42 < len; k++) {
-        const q = dr.foot.clone().addScaledVector(n, (-0.3 + k * 0.42) / RADIUS).normalize();
-        const tone = hash(k, 77) < 0.5 ? COL.wood : COL.wood.clone().multiplyScalar(0.88);
-        this.flat.add(G.box, frameAt(q, u, deck, 1.7, 0.08, 0.38), tone);
-        if (k % 5 === 0)
-          for (const s of [-0.8, 0.8]) {
-            const p = q.clone().addScaledVector(u, s / RADIUS).normalize();
-            const bot = Math.min(groundR(p), deck - 1) - 0.5;
-            this.flat.add(G.cyl, frameAt(p, u, bot, 0.1, deck + 0.55 - bot, 0.1), COL.woodDark);
-          }
-        this.colliders.push({
-          kind: 'slab',
-          p: q.clone().multiplyScalar(deck + 0.08),
-          u: u.clone(),
-          n: n.clone(),
-          hu: 0.85,
-          hn: 0.22,
-          top: deck + 0.08,
-        });
-      }
-      // A little rowboat tied at the end.
-      const bq = dr.foot.clone().addScaledVector(n, (len - 1.5) / RADIUS).addScaledVector(u, 1.7 / RADIUS).normalize();
-      const br = RADIUS + SEA - 0.05;
-      const m = frameAt(bq, n, br, 0.7, 0.42, 1.6).multiply(new THREE.Matrix4().makeScale(1, 1, 1));
-      this.flat.add(G.pot, m.clone().multiply(new THREE.Matrix4().makeRotationX(Math.PI)).multiply(new THREE.Matrix4().makeTranslation(0, -1, 0)), C('#3f6fa6'));
-      this.flat.add(G.box, frameAt(bq, u, br + 0.36, 1.2, 0.06, 0.3), COL.wood);
-      this.boat = { q: bq, r: br };
-    }
-  }
-
   placeDoorProps() {
     for (const [i, dr] of (this.doorFeet || []).entries()) {
       if (dr.pier) continue;
@@ -817,7 +1003,7 @@ export class Village {
       for (const s of [-1, 1]) {
         if (hash(i, s + 3) < 0.25) continue;
         const q = dr.foot.clone().addScaledVector(dr.u, (s * 1.05) / RADIUS).addScaledVector(dr.n, -0.2 / RADIUS).normalize();
-        if (this.free(q, 0.3, { path: -0.35, bld: -0.3 })) this.potPlant(q, i * 10 + s + 5, hash(i, 31) < 0.4);
+        if (this.free(q, 0.3, { path: 0.05, bld: -0.3 })) this.potPlant(q, i * 10 + s + 5, hash(i, 31) < 0.4);
       }
       // Barrels and a crate by some doors.
       if (hash(i, 37) < 0.6) {
@@ -826,7 +1012,7 @@ export class Village {
         const items = 1 + Math.floor(hash(i, 39) * 3);
         for (let k = 0; k < items; k++) {
           const q = base.clone().addScaledVector(dr.u, (s * k * 0.75) / RADIUS).normalize();
-          if (!this.free(q, 0.35, { path: -0.2, bld: -0.45 })) continue;
+          if (!this.free(q, 0.35, { path: 0.05, bld: -0.45 })) continue;
           const r = groundR(q);
           if (k === 2 || hash(i, k, 40) < 0.3) {
             const sz = 0.5 + hash(i, k) * 0.15;
@@ -901,48 +1087,6 @@ export class Village {
     this.spots.push([q.clone(), s]);
   }
 
-  // Lamp posts along the paths, and dry-stone walls beside some stretches.
-  placeLampsAndWalls(routes) {
-    const side = new THREE.Vector3();
-    for (const [ri, rt] of routes.entries()) {
-      const S = rt.samples || [];
-      let lastLamp = -30;
-      let wallLeft = 0;
-      let wallSide = 1;
-      for (let i = 6; i < S.length - 4; i++) {
-        const d = S[i];
-        const fd = d.distanceTo(this.fireDir) * RADIUS;
-        if (fd < 4) continue;
-        side.crossVectors(S[i + 1].clone().sub(S[i - 1]), d).normalize();
-        // Lamps every ~15 m.
-        if ((i - lastLamp) * 0.35 > 15 && hash(ri, i, 3) < 0.4) {
-          const s = hash(ri, i, 4) < 0.5 ? 1 : -1;
-          const q = d.clone().addScaledVector(side, (s * 1.25) / RADIUS).normalize();
-          if (this.free(q, 0.3, { path: -0.9, bld: 0 }) && !this.onPath(q, 0.05)) {
-            this.lamp(q, side.clone().multiplyScalar(-s));
-            lastLamp = i;
-          }
-        }
-        // Dry-stone wall: start a stretch now and then, away from doors.
-        if (wallLeft <= 0 && i > 14 && hash(ri, i, 6) < 0.012) {
-          wallLeft = 14 + Math.floor(hash(ri, i, 7) * 14);
-          wallSide = hash(ri, i, 8) < 0.5 ? 1 : -1;
-        }
-        if (wallLeft > 0) {
-          wallLeft--;
-          const q = d.clone().addScaledVector(side, (wallSide * 1.45) / RADIUS).normalize();
-          if (!this.onPath(q, 0.2) && !this.inBuilding(q, 0.4) && terrainHeight(q) > SEA + 0.3 && !this.taken(q, 0.3)) {
-            const r = groundR(q);
-            const tg = S[i + 1].clone().sub(S[i - 1]);
-            const tone = hash(ri, i, 9) < 0.5 ? COL.stone : COL.stoneB;
-            this.flat.add(G.box, frameAt(q, tg, r - 0.15, 0.42, 0.62 + hash(ri, i, 10) * 0.1, 0.42), tone);
-            if (i % 2 === 0) this.colliders.push({ kind: 'tree', p: q.clone().multiplyScalar(r), r: 0.3 });
-          } else wallLeft = 0;
-        }
-      }
-    }
-  }
-
   lamp(q, toward) {
     const r = groundR(q);
     const H = 2.6;
@@ -958,30 +1102,6 @@ export class Village {
     this.flat.add(G.box, frameAt(lq, toward, r + H - 0.51, 0.2, 0.04, 0.2), COL.iron);
     this.colliders.push({ kind: 'tree', p: q.clone().multiplyScalar(r), r: 0.18 });
     this.spots.push([q.clone(), 0.4]);
-  }
-
-  // Kitchen gardens near a few houses: a raised soil bed with rows.
-  placeGardens() {
-    let made = 0;
-    for (const [i, dr] of (this.doorFeet || []).entries()) {
-      if (made >= 4 || hash(i, 61) < 0.35) continue;
-      for (let t = 0; t < 10; t++) {
-        const a = hash(i, t, 62) * Math.PI * 2;
-        const dist = 4.5 + hash(i, t, 63) * 5;
-        const dir = dr.n.clone().applyAxisAngle(dr.foot, a);
-        const q = dr.foot.clone().addScaledVector(dir, dist / RADIUS).normalize();
-        if (!this.free(q, 2.4, { path: 0.3, bld: 0.6 })) continue;
-        // Not too steep.
-        const e = 1.6 / RADIUS;
-        const hs = [[e, 0], [-e, 0], [0, e], [0, -e]].map(([x, y]) =>
-          terrainHeight(q.clone().addScaledVector(dir, x).addScaledVector(dir.clone().cross(q), y).normalize()),
-        );
-        if (Math.max(...hs) - Math.min(...hs) > 0.9) continue;
-        this.garden(q, dir, i);
-        made++;
-        break;
-      }
-    }
   }
 
   garden(q, dir, seed) {
@@ -1022,30 +1142,6 @@ export class Village {
     this.spots.push([q.clone(), 2.2]);
   }
 
-  // Cypress and olive trees around the village.
-  placeTrees() {
-    const centers = (this.doorFeet || []).map((d) => d.foot);
-    if (this.square) centers.push(this.square);
-    let n = 0;
-    for (let t = 0; t < 400 && n < 34; t++) {
-      const c = centers[Math.floor(hash(t, 71) * centers.length)];
-      if (!c) break;
-      const a = hash(t, 72) * Math.PI * 2;
-      const dist = 5 + hash(t, 73) * 18;
-      _tmpA.set(0, 1, 0);
-      if (Math.abs(c.y) > 0.9) _tmpA.set(1, 0, 0);
-      const e1 = c.clone().cross(_tmpA).normalize();
-      const dir = e1.applyAxisAngle(c, a);
-      const q = c.clone().addScaledVector(dir, dist / RADIUS).normalize();
-      const cypress = hash(t, 74) < 0.55;
-      if (terrainHeight(q) > 16) continue;
-      if (!this.free(q, cypress ? 0.8 : 1.6, { path: 0.4, bld: 0.8, water: 0.8 })) continue;
-      if (cypress) this.cypress(q, t);
-      else this.olive(q, t);
-      n++;
-    }
-  }
-
   cypress(q, seed) {
     const r = groundR(q);
     const H = 5 + hash(seed, 1) * 3.5;
@@ -1062,7 +1158,7 @@ export class Village {
     this.spots.push([q.clone(), 0.9]);
   }
 
-  olive(q, seed) {
+  olive(q, seed, fruit = false) {
     const r = groundR(q);
     const hint = new THREE.Vector3(1, hash(seed, 2) * 2, hash(seed, 3));
     const lean = hint.clone().addScaledVector(q, -hint.dot(q)).normalize();
@@ -1077,7 +1173,13 @@ export class Village {
       const off = lean.clone().applyAxisAngle(q, k * 1.7 + hash(seed, k)).multiplyScalar((0.5 + hash(seed, k, 1) * 0.6) / RADIUS);
       const p = top.clone().add(off).normalize();
       const s = 0.85 + hash(seed, k, 2) * 0.45;
-      this.smooth.add(G.ball, frameAt(p, lean, r + 2.3 + hash(seed, k, 3) * 0.5, s * 1.2, s * 0.55, s), k % 2 ? COL.olive : COL.oliveDark);
+      const h = r + 2.3 + hash(seed, k, 3) * 0.5;
+      this.smooth.add(G.ball, frameAt(p, lean, h, s * 1.2, s * 0.55, s), fruit ? (k % 2 ? COL.leaf : COL.leafDark) : k % 2 ? COL.olive : COL.oliveDark);
+      if (fruit)
+        for (let j = 0; j < 4; j++) {
+          const pj = p.clone().addScaledVector(lean.clone().applyAxisAngle(q, j * 1.6 + k), (s * 0.95) / RADIUS).normalize();
+          this.smooth.add(G.ball, frameAt(pj, lean, h - s * 0.15, 0.09, 0.09, 0.09), COL.lemon.clone().lerp(C('#f08a2c'), 0.7));
+        }
     }
     this.colliders.push({ kind: 'tree', p: q.clone().multiplyScalar(r), r: 0.3 });
     this.spots.push([q.clone(), 1.6]);

@@ -164,8 +164,12 @@ export class Buildings {
         const k = stack.pop();
         members.push(k);
         const v = Math.floor(k / 64), L = k % 64;
+        // Up and down always join; side by side only in the same colour, so
+        // a row of coloured houses stays a row of separate houses (each
+        // with its own floor, door and roof).
         const next = [key(v, L + 1), L > 0 ? key(v, L - 1) : -1];
-        for (const w of g.neighbors[v]) next.push(key(w, L));
+        const col = this.blocks.get(k);
+        for (const w of g.neighbors[v]) if (this.blocks.get(key(w, L)) === col) next.push(key(w, L));
         for (const n of next) {
           if (n >= 0 && this.blocks.has(n) && !seen.has(n)) {
             seen.add(n);
@@ -274,6 +278,20 @@ export class Buildings {
       };
     };
 
+    // Same house (cluster) at (x, L) as block k?
+    const same = (x, L, k) => {
+      const kk = key(x, L);
+      return this.blocks.has(kk) && clusterOf.get(kk) === clusterOf.get(k);
+    };
+    // A wall between two houses: only the higher one draws it (where both
+    // stand at the same height the wall is hidden).
+    const needWall = (x, L, k) => {
+      const kk = key(x, L);
+      if (!this.blocks.has(kk)) return true;
+      if (clusterOf.get(kk) === clusterOf.get(k)) return false;
+      return this.datum.get(k) > this.datum.get(kk) + 0.03;
+    };
+
     // Door: one per cluster, on a ground-level wall.
     const doorFor = new Map(); // cluster → best wall id
     const doorScore = new Map();
@@ -289,9 +307,9 @@ export class Buildings {
         const wp = g.quads[q * 4 + ((i + 3) % 4)];
         const c = center(q);
         const mk = (x, y) => 'm' + Math.min(x, y) + '_' + Math.max(x, y);
-        if (!this.has(wn, L))
+        if (needWall(wn, L, k))
           walls.push({ k, v, L, q, i, side: 0, color, a: mid(v, wn), b: c, ak: mk(v, wn), bk: 'c' + q, to: wn, id: wallId(v, q, 0) });
-        if (!this.has(wp, L))
+        if (needWall(wp, L, k))
           walls.push({ k, v, L, q, i, side: 1, color, a: c, b: mid(wp, v), ak: 'c' + q, bk: mk(wp, v), to: wp, id: wallId(v, q, 1) });
       }
     }
@@ -305,7 +323,10 @@ export class Buildings {
       tmp2.addScaledVector(cdir, -tmp2.dot(cdir)).normalize();
       const front = cdir.clone().addScaledVector(tmp2, 1.6 / D).normalize();
       const drop = D - Math.max(surfaceRadius(front), SEA_R - 0.6);
-      const s = hash(w.id, 7) + Math.max(0, drop) * 0.35 + (w.a.distanceTo(w.b) * D < 1.2 ? 9 : 0);
+      if (this.has(w.to, 0)) continue; // against the next house
+      let s = hash(w.id, 7) + Math.max(0, drop) * 0.35 + (w.a.distanceTo(w.b) * D < 1.2 ? 9 : 0);
+      // Face the street (the town plan says where the streets are).
+      if (this.doorCost) s += this.doorCost(front);
       if (!doorScore.has(cl) || s < doorScore.get(cl)) {
         doorScore.set(cl, s);
         doorFor.set(cl, w.id);
@@ -809,9 +830,9 @@ export class Buildings {
               quad(out.wall, grid[a][b], grid[a][b + 1], grid[a + 1][b + 1], grid[a + 1][b], dark, { v, L, add: [v, L - 1] });
         }
         if (!hasRoof) continue;
-        const full = corners.map((x) => this.has(x, L));
-        const highA = this.has(wn, L);
-        const highB = this.has(wp, L);
+        const full = corners.map((x) => same(x, L, k));
+        const highA = same(wn, L, k);
+        const highB = same(wp, L, k);
         const highC = full.every(Boolean);
         // Low points reach out past the wall.
         const eave = (p, away) => {

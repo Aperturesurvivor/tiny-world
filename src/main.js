@@ -28,6 +28,7 @@ import { setTerrainOffset, refreshTerrain } from './planet.js';
 import { refreshWater } from './water.js';
 import { loadLayout, saveLayout, resetLayout } from './layout.js';
 import { Village } from './village.js';
+import { makeLocal, streetDist } from './townplan.js';
 import { ShaderPass } from 'three/addons/postprocessing/ShaderPass.js';
 import { EffectComposer } from 'three/addons/postprocessing/EffectComposer.js';
 import { RenderPass } from 'three/addons/postprocessing/RenderPass.js';
@@ -149,6 +150,13 @@ colliders.push({ kind: 'tree', p: fireDir.clone().multiplyScalar(surfaceRadius(f
 // Build grid and buildings. Plants and their colliders inside or right next
 // to a building are hidden.
 const buildings = new Buildings(grid);
+// The town plan's frame (local metres east and north of the spawn). Doors
+// face the nearest street.
+const local = makeLocal(spawnDir, east, north, RADIUS);
+buildings.doorCost = (front) => {
+  const [x, y] = local.loc(front);
+  return Math.min(6, streetDist(x, y)) * 0.8;
+};
 homeRoot.add(buildings.group);
 const baseColliders = colliders.slice();
 const scatterOrig = [];
@@ -342,7 +350,7 @@ function saveWorld() {
 }
 const editor = new Editor({ camera, canvas, grid, buildings, onChange: onBlocksChange, onGround, onGroundEnd, onSave: saveWorld });
 editor.load(layout.blocks);
-village = new Village({ grid, buildings, fireDir, sunDir: buildings.sunDir, terrain });
+village = new Village({ grid, buildings, fireDir, sunDir: buildings.sunDir, terrain, local });
 homeRoot.add(village.group);
 village.rebuild();
 markVillageHide();
