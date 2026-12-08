@@ -478,7 +478,114 @@ const hudFuelText = document.querySelector('#fuelText');
 const hudSpeed = document.querySelector('#speed');
 const hudBody = document.querySelector('#bodyName');
 let hudT = 0;
+// Thrust gauge: arms light up for each thrust direction (up/down, left/right,
+// and a diagonal "depth" arm for forward/back). The diamond shows which way
+// you drift in view axes: filled when moving forward, hollow when backward.
+const gaugeCanvas = document.getElementById('gauge');
+const gctx = gaugeCanvas.getContext('2d');
+const GW = 150;
+const GH = 104;
+gaugeCanvas.width = GW * devicePixelRatio;
+gaugeCanvas.height = GH * devicePixelRatio;
+gctx.scale(devicePixelRatio, devicePixelRatio);
+const gs = { f: 0, r: 0, u: 0, vx: 0, vy: 0, vf: 0, on: 0 };
+const _gLook = new THREE.Vector3();
+const _gRight = new THREE.Vector3();
+function drawGauge(dt) {
+  const g = player.gauge;
+  const k = 1 - Math.exp(-14 * dt);
+  gs.f += (g.f - gs.f) * k;
+  gs.r += (g.r - gs.r) * k;
+  gs.u += (g.u - gs.u) * k;
+  gs.on += ((player.jet ? 1 : 0) - gs.on) * (1 - Math.exp(-5 * dt));
+  _gLook.copy(player.forward).multiplyScalar(Math.cos(player.pitch)).addScaledVector(player.up, Math.sin(player.pitch));
+  _gRight.crossVectors(player.forward, player.up).normalize();
+  const camUp = _gRight.clone().cross(_gLook).normalize();
+  const v = player.vel;
+  const vx = v.dot(_gRight);
+  const vy = v.dot(camUp);
+  gs.vf = v.dot(_gLook);
+  gs.vx += (vx - gs.vx) * k;
+  gs.vy += (vy - gs.vy) * k;
+
+  const c = gctx;
+  c.clearRect(0, 0, GW, GH);
+  c.globalAlpha = 0.3 + 0.7 * gs.on;
+  c.shadowColor = 'rgba(0,0,0,0.55)';
+  c.shadowBlur = 5;
+  const cx = GW / 2;
+  const cy = GH / 2;
+  const L = 38; // arm length
+  const dx = 0.62 * L; // depth arm direction (up and right)
+  const dy = -0.62 * L * 0.7;
+  const arm = (x, y, amt) => {
+    // dim track
+    c.strokeStyle = 'rgba(243,239,230,0.22)';
+    c.lineWidth = 2;
+    c.beginPath();
+    c.moveTo(cx + x * 0.18, cy + y * 0.18);
+    c.lineTo(cx + x, cy + y);
+    c.stroke();
+    // end tick
+    c.beginPath();
+    c.arc(cx + x, cy + y, 1.6, 0, 6.283);
+    c.fillStyle = 'rgba(243,239,230,0.35)';
+    c.fill();
+    if (amt > 0.01) {
+      const a = Math.min(amt, 1);
+      c.strokeStyle = '#ff9a52';
+      c.lineWidth = 3.2;
+      c.beginPath();
+      c.moveTo(cx + x * 0.18, cy + y * 0.18);
+      c.lineTo(cx + x * (0.18 + 0.82 * a), cy + y * (0.18 + 0.82 * a));
+      c.stroke();
+    }
+  };
+  arm(0, -L * 0.9, gs.u); // up
+  arm(0, L * 0.9, -gs.u); // down
+  arm(L, 0, gs.r); // right
+  arm(-L, 0, -gs.r); // left
+  c.setLineDash([3, 3]);
+  arm(dx, dy, gs.f); // forward (into the screen)
+  arm(-dx, -dy, -gs.f); // back
+  c.setLineDash([]);
+  // centre
+  c.strokeStyle = 'rgba(243,239,230,0.7)';
+  c.lineWidth = 1.5;
+  c.beginPath();
+  c.arc(cx, cy, 4.5, 0, 6.283);
+  c.stroke();
+  // drift marker
+  const sp = Math.hypot(gs.vx, gs.vy);
+  if (sp > 0.05) {
+    const s = (Math.tanh(sp / 12) * L * 0.95) / sp;
+    const mx = cx + gs.vx * s;
+    const my = cy - gs.vy * s;
+    c.strokeStyle = 'rgba(140,200,255,0.5)';
+    c.lineWidth = 1;
+    c.beginPath();
+    c.moveTo(cx, cy);
+    c.lineTo(mx, my);
+    c.stroke();
+    c.beginPath();
+    c.moveTo(mx, my - 4.5);
+    c.lineTo(mx + 4.5, my);
+    c.lineTo(mx, my + 4.5);
+    c.lineTo(mx - 4.5, my);
+    c.closePath();
+    c.strokeStyle = '#8cc8ff';
+    c.lineWidth = 1.5;
+    c.stroke();
+    if (gs.vf >= 0) {
+      c.fillStyle = '#8cc8ff';
+      c.fill();
+    }
+  }
+  c.globalAlpha = 1;
+}
+
 function updateHud(dt) {
+  drawGauge(dt);
   hudT += dt;
   if (hudT < 0.1) return;
   hudT = 0;

@@ -21,16 +21,18 @@ const FLOAT_DEPTH = 1.38; // where the feet float when idle (eye just above wate
 // Jetpack: hold Space in the air to light it. Then WASD thrusts where you look,
 // Space thrusts up, C / Ctrl thrusts down, Shift boosts, X brakes.
 const JET_DELAY = 0.28; // seconds in the air before holding Space lights it
-const JET_UP = 11;
-const JET_DOWN = 8;
-const JET_MOVE = 6;
-const JET_BOOST = 2.4;
-const JET_BRAKE = 9; // X: slow down against the nearest body
+const JET_UP = 9; // just beats home gravity (7.5)
+const JET_DOWN = 5;
+const JET_MOVE = 3.2;
+const JET_BOOST = 1.9;
+const JET_BRAKE = 5; // X: slow down against the nearest body
+const ROLL_SPEED = 1.6; // Q / E in flight, rad/s
 // Fuel: seconds of plain thrust. Boost burns 2.5x. Refills on the ground.
-const FUEL_MAX = 40;
-const FUEL_REFILL = 12; // per second while standing
-// In flight, looking further up or down than this turns the body with the view.
-const PITCH_FREE = 0.85;
+const FUEL_MAX = 14;
+const FUEL_DELAY = 2.5; // seconds without thrust before it refills
+const FUEL_REFILL_AIR = 0.7; // per second, in the air: slow
+const FUEL_REFILL_GROUND = 3; // per second, standing
+// In flight the mouse turns the whole body (pitch and yaw), Q / E roll.
 
 const _radial = new THREE.Vector3();
 const _right = new THREE.Vector3();
@@ -81,7 +83,10 @@ export class Player {
     this.thirdPerson = false;
     this.facing = new THREE.Vector3(0, 0, -1); // body model heading (third person turns to the movement)
     this.thrustDir = { f: 0, r: 0, u: 0 };
+    // For the HUD: thrust in view axes, 0..1 per axis.
+    this.gauge = { f: 0, r: 0, u: 0 };
     this.fuel = FUEL_MAX;
+    this.sinceThrust = 99;
     this.fuelMax = FUEL_MAX;
   }
 
@@ -127,10 +132,14 @@ export class Player {
     const radial = _radial.copy(this.pos).normalize();
     const g = body.gravityAt(this.pos);
     this.alignUp(radial, dt);
-    // Flying: past PITCH_FREE the body turns with the view, so you can look
-    // (and fly) in any direction, even loop over.
+    // Flying: all mouse pitch turns the body (free 6-axis flight), Q / E roll.
     if (this.jet) {
-      const excess = this.pitch - THREE.MathUtils.clamp(this.pitch, -PITCH_FREE, PITCH_FREE);
+      const excess = this.pitch;
+      const roll = (this.keys.has('KeyE') ? 1 : 0) - (this.keys.has('KeyQ') ? 1 : 0);
+      if (roll) {
+        _qa.setFromAxisAngle(this.forward, roll * ROLL_SPEED * dt);
+        this.up.applyQuaternion(_qa).normalize();
+      }
       if (excess !== 0) {
         _axis.crossVectors(this.forward, this.up).normalize(); // right
         _qa.setFromAxisAngle(_axis, excess);
@@ -169,9 +178,15 @@ export class Player {
       this.jet = false;
     }
     if (airborne && k.has('Space') && this.airTime > JET_DELAY && this.fuel > 0) this.jet = true;
-    if (this.grounded) this.fuel = Math.min(FUEL_MAX, this.fuel + FUEL_REFILL * dt);
+    // Refill after a pause: slowly in the air, faster standing. You cannot
+    // keep thrusting forever.
+    this.sinceThrust += dt;
+    if (this.sinceThrust > FUEL_DELAY) {
+      this.fuel = Math.min(FUEL_MAX, this.fuel + (this.grounded ? FUEL_REFILL_GROUND : FUEL_REFILL_AIR) * dt);
+    }
     this.thrusting = false;
     this.thrustDir.f = this.thrustDir.r = 0;
+    this.gauge.f = this.gauge.r = this.gauge.u = 0;
 
     let jumped = false;
     if (this.jet) {
@@ -190,10 +205,15 @@ export class Player {
       const sp = this.vel.length();
       if (k.has('KeyX') && sp > 0.01) _thrust.addScaledVector(this.vel, -Math.min(JET_BRAKE, sp / dt) / sp);
       // Fuel burns with thrust; boost burns more. Empty: no thrust at all.
-      const burn = _thrust.length() / JET_UP;
+      const burn = Math.min(_thrust.length() / JET_UP, 1.6);
       if (this.fuel <= 0) _thrust.set(0, 0, 0);
-      else this.fuel = Math.max(0, this.fuel - burn * (running ? 1.6 : 1) * dt);
+      else this.fuel = Math.max(0, this.fuel - burn * (running ? 1.5 : 1) * dt);
       this.thrusting = _thrust.lengthSq() > 0;
+      if (this.thrusting) this.sinceThrust = 0;
+      const side = JET_MOVE * JET_BOOST;
+      this.gauge.f = _thrust.dot(_look) / side;
+      this.gauge.r = _thrust.dot(_right) / side;
+      this.gauge.u = _thrust.dot(up) / JET_UP;
       this.vel.addScaledVector(_thrust, dt).addScaledVector(radial, -g * dt);
       this.pos.addScaledVector(this.vel, dt);
     } else {
@@ -326,17 +346,23 @@ export class Player {
   }
 
   // Turn the view's "up" toward the body's radial up as one rotation, applied to
-  // the look direction too, so the view never spins or flips. Snappy on the
-  // ground, easing in below ~50 m as you come in to land, off higher up.
+  // the look direction too, so the view never spins or flips.
   alignUp(radial, dt) {
     const angle = this.up.angleTo(radial);
     if (angle < 1e-5) return;
-    const alt = this.grounded ? 0 : this.altitude();
-    // Above ~50 m nothing turns you: full camera control in space.
-    const near = 1 - THREE.MathUtils.smoothstep(alt, 6, 50);
-    if (near <= 0) return;
-    const rate = this.grounded ? 20 : 6 * near;
-    const step = Math.min(angle, Math.max(angle * (1 - Math.exp(-rate * dt)), 0.05 * dt * near));
+    // Standing or swimming: level out over about half a second. In the air,
+    // only close to the ground (below ~35 m) does it ease you feet-down, and
+    // never while you roll. Higher up nothing turns your view.
+    let rate = 7;
+    let min = 0.4;
+    if (!this.grounded && !this.swimming) {
+      if (this.keys.has('KeyQ') || this.keys.has('KeyE')) return;
+      const near = 1 - THREE.MathUtils.smoothstep(this.altitude(), 6, 35);
+      if (near <= 0) return;
+      rate = 1.4 * near;
+      min = 0.15 * near;
+    }
+    const step = Math.min(angle, Math.max(angle * (1 - Math.exp(-rate * dt)), min * dt));
     _axis.crossVectors(this.up, radial);
     if (_axis.lengthSq() < 1e-10) _axis.crossVectors(this.up, this.forward); // exactly upside down
     _qa.setFromAxisAngle(_axis.normalize(), step);

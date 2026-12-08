@@ -88,6 +88,13 @@ body.playing #hud {
   opacity: 0.8;
 }
 
+#gauge {
+  display: block;
+  width: 150px;
+  height: 104px;
+  margin-bottom: 6px;
+}
+
 #hud .row {
   display: flex;
   justify-content: space-between;
