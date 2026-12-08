@@ -13,7 +13,6 @@ const RADIUS_FALLBACK = 140;
 // - connected blocks share one floor height (the highest ground under them),
 //   with a stone base down to the ground.
 export const LEVEL_H = 2.7;
-const ROOF_H = 1.25;
 const OVERHANG = 0.42;
 const FILLET = 0.5; // corner rounding radius (m)
 const FASCIA = 0.24; // roof edge thickness (m)
@@ -22,10 +21,6 @@ const ARCH = LEVEL_H * 0.8; // how far an arch drops below its block
 const AN = 5; // arch subdivisions
 
 export const WALL_COLORS = ['#f6ead2', '#e8875a', '#f0c25e', '#a9cc8c', '#8ab9db', '#eca3a0', '#b7a3dc', '#f3f0e6'].map(
-  (c) => new THREE.Color(c),
-);
-// Temperate Mediterranean: mostly terracotta, a few blue accents.
-const ROOF_COLORS = ['#c8582e', '#d06a3a', '#b8502c', '#c8582e', '#3f6fa6', '#c25a32', '#d27240', '#bf5530'].map(
   (c) => new THREE.Color(c),
 );
 const STONE = new THREE.Color('#a39a88');
@@ -38,6 +33,164 @@ const WOOD_DARK = new THREE.Color('#5e3b22');
 const IRON = new THREE.Color('#3a3430');
 const LEAF = [new THREE.Color('#4f9a3e'), new THREE.Color('#3d8236'), new THREE.Color('#67ad48')];
 const BLOOM = ['#e8475a', '#f5a3c0', '#ffd34d', '#ffffff', '#b77fe0', '#ff8a3d'].map((c) => new THREE.Color(c));
+const C = (list) => list.map((c) => new THREE.Color(c));
+// Per-house palettes (see houseStyle).
+const SHUTTER_COLS = C(['#4f7f5a', '#3e6f8f', '#6b4a32', '#8e3b2f', '#2f7a78', '#7c8a96', '#c9a94e', '#5d7a3a']);
+const DOOR_COLS = C(['#7a4a2c', '#3f6b4a', '#2f5d86', '#8e3b2f', '#2f7a78', '#2d2a28', '#b8862f', '#5c3a5e']);
+const ROOF_SET = C(['#c8582e', '#d06a3a', '#b8502c', '#a8492a', '#d9825b', '#8a4f34', '#7d8a92', '#9c5a3c']);
+const TERRACE = new THREE.Color('#c99a74');
+const POT = new THREE.Color('#b5653a');
+const CLOTH = C(['#ffffff', '#e8475a', '#3e6f8f', '#ffd34d', '#f5a3c0', '#8ab9db', '#f3eee4']);
+const SHOPS = [
+  { name: 'bakery', a: '#d9a441', b: '#fff3d6', icon: ['#c98a3e', '#e0b060'] },
+  { name: 'cafe', a: '#2f6b4f', b: '#f3eee4', icon: ['#5a3a24', '#f3eee4'] },
+  { name: 'fish', a: '#2f5d86', b: '#ffffff', icon: ['#8ab9db', '#c0d4e0'] },
+  { name: 'grocer', a: '#b83a2e', b: '#ffffff', icon: ['#e67e22', '#5fa344', '#e8475a'] },
+  { name: 'wine', a: '#6b2340', b: '#f3e2c8', icon: ['#6b2340', '#3d5a2a'] },
+  { name: 'books', a: '#1f3d5c', b: '#e9d8a6', icon: ['#e9d8a6', '#8e3b2f'] },
+].map((s) => ({ ...s, a: new THREE.Color(s.a), b: new THREE.Color(s.b), icon: C(s.icon) }));
+
+// One look per house, picked from a seed that stays the same while the house
+// is not changed. A type sets the main character; the seed varies the rest.
+function houseStyle(seed, top, tower) {
+  const R = (n) => hash(seed, 101, n);
+  const pick = (arr, n) => arr[Math.floor(R(n) * arr.length) % arr.length];
+  const t = R(1);
+  let type;
+  if (tower) type = 'palazzo';
+  else if (top >= 2) type = t < 0.3 ? 'palazzo' : t < 0.68 ? 'townhouse' : t < 0.84 ? 'terrace' : 'fisher';
+  else if (top === 1) type = t < 0.28 ? 'cottage' : t < 0.55 ? 'townhouse' : t < 0.78 ? 'fisher' : 'terrace';
+  else type = t < 0.42 ? 'cottage' : t < 0.72 ? 'fisher' : 'terrace';
+  const s = {
+    type,
+    seed,
+    flat: false,
+    roofH: 1.25,
+    overhang: OVERHANG,
+    roof: pick(ROOF_SET, 2),
+    win: 'square',
+    surround: 'trim',
+    bars: 'cross',
+    winRate: 0.78,
+    shutterRate: 0.35,
+    shutter: pick(SHUTTER_COLS, 3),
+    boxRate: 0.45,
+    balconyRate: 0.2,
+    base: 'stone',
+    bands: true,
+    cornice: false,
+    corbels: false,
+    door: 'plank',
+    doorCol: pick(DOOR_COLS, 4),
+    canopy: 'lean',
+    lantern: R(5) < 0.75 ? (R(6) < 0.5 ? 1 : -1) : 0,
+    chimneyRate: 0.2,
+    chimney: 'stone',
+    ivy: 0.1,
+    vine: false,
+    laundry: 0,
+    awningRate: 0.3,
+    // Wall colour shift so two houses of one colour still differ.
+    dh: (R(7) - 0.5) * 0.03,
+    dl: (R(8) - 0.5) * 0.09,
+    twoTone: R(9) < 0.28,
+    pergola: false,
+    shop: R(10) < 0.34 ? pick(SHOPS, 11) : null,
+  };
+  if (type === 'cottage') {
+    Object.assign(s, {
+      roofH: 1.55 + R(12) * 0.35,
+      overhang: 0.52,
+      win: 'small',
+      surround: 'stone',
+      shutterRate: 0.75,
+      boxRate: 0.55,
+      balconyRate: 0,
+      base: 'rustic',
+      bands: false,
+      door: R(13) < 0.5 ? 'arched' : 'plank',
+      canopy: pick(['lean', 'none', 'vine'], 14),
+      chimneyRate: 0.55,
+      chimney: 'stone',
+      ivy: 0.45,
+      roof: pick([ROOF_SET[0], ROOF_SET[2], ROOF_SET[5], ROOF_SET[7]], 15),
+      awningRate: 0,
+    });
+  } else if (type === 'townhouse') {
+    Object.assign(s, {
+      roofH: 1.0 + R(12) * 0.35,
+      win: R(13) < 0.6 ? 'tall' : 'square',
+      bars: R(14) < 0.5 ? 'grid' : 'cross',
+      winRate: 0.88,
+      shutterRate: R(15) < 0.5 ? 0.85 : 0.2,
+      boxRate: 0.35,
+      balconyRate: 0.3,
+      cornice: R(16) < 0.6,
+      door: 'double',
+      canopy: R(17) < 0.6 ? 'hood' : 'lean',
+      chimneyRate: 0.25,
+      chimney: 'plaster',
+      laundry: 0.12,
+    });
+  } else if (type === 'palazzo') {
+    Object.assign(s, {
+      roofH: 0.7 + R(12) * 0.25,
+      overhang: 0.66,
+      win: 'arched',
+      surround: R(13) < 0.5 ? 'stone' : 'trim',
+      winRate: 0.92,
+      shutterRate: R(14) < 0.5 ? 0.9 : 0,
+      boxRate: 0.2,
+      balconyRate: 0.32,
+      base: 'rustic',
+      cornice: true,
+      corbels: true,
+      door: 'arched',
+      canopy: 'none',
+      chimneyRate: 0.2,
+      chimney: 'pot',
+      ivy: 0,
+      roof: pick([ROOF_SET[3], ROOF_SET[5], ROOF_SET[2], ROOF_SET[4]], 15),
+      awningRate: 0.1,
+    });
+  } else if (type === 'terrace') {
+    Object.assign(s, {
+      flat: !tower,
+      win: R(12) < 0.55 ? 'arched' : 'square',
+      surround: 'paint',
+      bars: 'none',
+      shutterRate: 0.45,
+      boxRate: 0.65,
+      balconyRate: 0.15,
+      base: 'plaster',
+      bands: false,
+      door: 'plank',
+      canopy: R(13) < 0.5 ? 'awning' : 'vine',
+      chimneyRate: 0.12,
+      chimney: 'plaster',
+      ivy: 0.35,
+      vine: true,
+      laundry: 0.25,
+      pergola: true,
+    });
+  } else if (type === 'fisher') {
+    Object.assign(s, {
+      roofH: 1.1 + R(12) * 0.3,
+      overhang: 0.4,
+      surround: 'paint',
+      winRate: 0.7,
+      shutterRate: 0.85,
+      boxRate: 0.3,
+      balconyRate: 0.08,
+      bands: false,
+      canopy: 'lean',
+      chimneyRate: 0.35,
+      laundry: 0.45,
+      awningRate: 0.4,
+    });
+  }
+  return s;
+}
 
 const key = (v, L) => v * 64 + L;
 function hash(a, b = 0, c = 0) {
@@ -154,6 +307,8 @@ export class Buildings {
     const base = new Map();
     const seen = new Set();
     const clusterOf = new Map();
+    const styles = [];
+    this.styles = styles;
     let clusterId = 0;
     for (const k0 of this.blocks.keys()) {
       if (seen.has(k0)) continue;
@@ -197,6 +352,14 @@ export class Buildings {
       const upv = new THREE.Vector3();
       for (const k of members) upv.add(P(Math.floor(k / 64)));
       upv.normalize();
+      let seedV = Infinity, top = 0, tower = false;
+      for (const k of members) {
+        const v = Math.floor(k / 64);
+        seedV = Math.min(seedV, v);
+        top = Math.max(top, k % 64);
+        if (this.openTop?.has(v)) tower = true;
+      }
+      styles.push(houseStyle(seedV, top, tower));
       for (const k of members) {
         this.upOf.set(k, upv);
         this.datum.set(k, hi + 0.12);
@@ -205,6 +368,18 @@ export class Buildings {
       }
       clusterId++;
     }
+
+    // House look and colours.
+    const styleOf = (k) => styles[clusterOf.get(k)];
+    const colCache = new Map();
+    const houseCol = (k, color) => {
+      const ck = clusterOf.get(k) * 16 + color;
+      if (!colCache.has(ck)) {
+        const st = styles[clusterOf.get(k)];
+        colCache.set(ck, WALL_COLORS[color % WALL_COLORS.length].clone().offsetHSL(st.dh, 0, st.dl));
+      }
+      return colCache.get(ck);
+    };
 
     const out = {
       wall: { pos: [], col: [], pick: [] },
@@ -427,6 +602,19 @@ export class Buildings {
       const d = a.clone().addScaledVector(up, h);
       quad(o, a, b, c, d, col);
     };
+    // Half disc on a wall (round window and door tops): centre on the wall
+    // line at radius r, radius rad, pushed out by off.
+    const arc = (o, cdir, r, rad, off, col, from = 0, to = Math.PI, n = 10) => {
+      const c = at(cdir, r).addScaledVector(nrm, off);
+      const pt = (a) => c.clone().addScaledVector(u, Math.cos(a) * rad).addScaledVector(up, Math.sin(a) * rad);
+      for (let j = 0; j < n; j++) tri(o, c, pt(from + ((to - from) * j) / n), pt(from + ((to - from) * (j + 1)) / n), col);
+    };
+    // A window or door shape with a round top: total height h.
+    const archPanel = (o, cdir, r, w, h, off, col) => {
+      const rect = Math.max(0.05, h - w / 2);
+      panel(o, cdir, r, w, rect, off, col);
+      arc(o, cdir, r + rect, w / 2, off, col);
+    };
     // A small box sticking out of the wall (sills, steps).
     const ledge = (o, cdir, r, w, depth, thick, col) => {
       const p = at(cdir, r);
@@ -644,37 +832,108 @@ export class Buildings {
         }
       }
     };
+    // Parts of a ring whose walls pass a test, as open rings (or the whole
+    // ring when every wall passes).
+    const runsOf = (ring, closed, ok) => {
+      const n = ring.length;
+      const good = ring.map((p) => ok(p.w));
+      if (good.every(Boolean)) return [{ ring, closed }];
+      const runs = [];
+      const segs = closed ? n : n - 1;
+      let s0 = good.findIndex((g) => !g);
+      if (!closed) s0 = -1;
+      let cur2 = null;
+      for (let j = 1; j <= segs; j++) {
+        const i = closed ? (s0 + j) % n : j - 1;
+        if (good[i]) {
+          if (!cur2) cur2 = [ring[i]];
+          cur2.push(ring[(i + 1) % n]);
+        } else if (cur2) {
+          runs.push({ ring: cur2, closed: false });
+          cur2 = null;
+        }
+      }
+      if (cur2) runs.push({ ring: cur2, closed: false });
+      return runs;
+    };
     for (const lp of loops) {
       const w0 = lp.walls[0];
       setCur(w0.k);
+      const st = styleOf(w0.k);
       const D = this.datum.get(w0.k);
       const L = w0.L;
       const r0 = D + L * LEVEL_H;
       const r1 = r0 + LEVEL_H;
       const ring = roundLoop(lp);
-      const wc = (w) => WALL_COLORS[w.color % WALL_COLORS.length];
-      const foot = (w) => (L === 0 ? wc(w).clone().multiplyScalar(0.84) : wc(w));
-      extrude(ring, lp.closed, r0, r1, foot, wc, 0, (w) => ({ v: w.v, L, add: [w.to, L] }));
+      const wc = (w) => houseCol(w.k, w.color);
+      const tone = (w) => (st.twoTone ? wc(w).clone().lerp(TRIM, 0.55) : wc(w).clone().multiplyScalar(0.84));
+      const foot = (w) => (L === 0 ? tone(w) : wc(w));
+      const pk = (w) => ({ v: w.v, L, add: [w.to, L] });
+      extrude(ring, lp.closed, r0, r1, foot, wc, 0, pk);
       if (L > 0) {
-        // A rounded trim band at the floor line.
-        const pk = (w) => ({ v: w.v, L, add: [w.to, L] });
-        extrude(ring, lp.closed, r0 - 0.16, r0 + 0.02, TRIM, TRIM, 0.05, pk);
-        cap(ring, lp.closed, r0 + 0.02, 0, 0.05, TRIM, pk);
+        if (st.bands) {
+          // A rounded trim band at the floor line (stone on a palazzo).
+          const bc = st.type === 'palazzo' ? STONE : TRIM;
+          const th = st.type === 'palazzo' ? 0.26 : 0.16;
+          extrude(ring, lp.closed, r0 - th, r0 + 0.02, bc, bc, 0.05, pk);
+          cap(ring, lp.closed, r0 + 0.02, 0, 0.05, bc, pk);
+        }
       } else {
-        // Stone base, a little proud of the wall.
         const b0 = base.get(w0.k);
-        extrude(ring, lp.closed, b0, r0 + 0.1, STONE_DARK, STONE, 0.08, (w) => ({ v: w.v, L: 0, add: [w.to, 0] }));
-        cap(ring, lp.closed, r0 + 0.1, 0, 0.08, STONE, (w) => ({ v: w.v, L: 0, add: [w.to, 0] }));
+        const pk0 = (w) => ({ v: w.v, L: 0, add: [w.to, 0] });
+        if (st.base === 'rustic') {
+          // Tall stone base with joints.
+          extrude(ring, lp.closed, b0, r0 + 0.95, STONE_DARK, STONE, 0.08, pk0);
+          cap(ring, lp.closed, r0 + 0.95, 0, 0.08, STONE.clone().multiplyScalar(1.08), pk0);
+          for (const jy of [0.32, 0.64]) extrude(ring, lp.closed, r0 + jy, r0 + jy + 0.035, STONE_DARK, STONE_DARK, 0.085, pk0);
+        } else if (st.base === 'plaster') {
+          // A painted plinth.
+          const pc = (w) => wc(w).clone().multiplyScalar(0.7);
+          extrude(ring, lp.closed, b0, r0 + 0.45, pc, pc, 0.05, pk0);
+          cap(ring, lp.closed, r0 + 0.45, 0, 0.05, TRIM, pk0);
+        } else {
+          // Stone base, a little proud of the wall.
+          extrude(ring, lp.closed, b0, r0 + 0.1, STONE_DARK, STONE, 0.08, pk0);
+          cap(ring, lp.closed, r0 + 0.1, 0, 0.08, STONE, pk0);
+        }
+      }
+      // Top of the wall where nothing stands above it.
+      const topRuns = runsOf(ring, lp.closed, (w) => !this.has(w.v, L + 1) && !this.openTop?.has(w.v));
+      for (const run of topRuns) {
+        if (st.flat) {
+          // Parapet around a roof terrace: outer face, inner face, top.
+          extrude(run.ring, run.closed, r1, r1 + 0.72, wc, wc, 0, pk);
+          const back = [...run.ring].reverse();
+          const inner = (w) => wc(w).clone().multiplyScalar(0.86);
+          extrude(back, run.closed, r1 - 0.1, r1 + 0.72, inner, inner, 0.16, pk);
+          cap(run.ring, run.closed, r1 + 0.72, -0.18, 0.06, TRIM, pk);
+        } else if (st.cornice) {
+          // A moulded cornice under the eaves.
+          const cc = st.surround === 'stone' ? STONE : TRIM;
+          extrude(run.ring, run.closed, r1 - 0.42, r1 - 0.3, cc, cc, 0.05, pk);
+          cap(run.ring, run.closed, r1 - 0.3, 0, 0.05, cc, pk);
+          extrude(run.ring, run.closed, r1 - 0.3, r1 - 0.1, cc, cc.clone().multiplyScalar(1.05), 0.12, pk);
+          cap(run.ring, run.closed, r1 - 0.1, 0, 0.12, cc, pk);
+        }
       }
     }
 
+    // Street in front of a wall (shops open onto streets).
+    const onStreet = (cdir, D) => {
+      if (!this.doorCost) return true;
+      const front = cdir.clone().addScaledVector(nrm, 1.8 / D).normalize();
+      return this.doorCost(front) < 1.7;
+    };
+    const shopDone = new Set();
     for (const w of walls) {
       setCur(w.k);
+      const st = styleOf(w.k);
       const D = this.datum.get(w.k);
       const r0 = D + w.L * LEVEL_H;
       const r1 = r0 + LEVEL_H;
-      const col = WALL_COLORS[w.color % WALL_COLORS.length];
-      const roofCol = ROOF_COLORS[w.color % ROOF_COLORS.length];
+      const col = houseCol(w.k, w.color);
+      const roofCol = st.roof;
+      const isTop = !this.has(w.v, w.L + 1);
       // Outward normal points from the block toward the empty neighbour.
       const cdir = w.a.clone().add(w.b).normalize();
       up.copy(cur.up);
@@ -706,45 +965,196 @@ export class Buildings {
         }
       }
 
+      // Stone brackets under the eaves.
+      if (st.corbels && isTop && !st.flat && len > 1.0 && !this.openTop?.has(w.v)) {
+        const n = Math.max(1, Math.floor((len - 0.8) / 0.5));
+        for (let j = 0; j <= n; j++) {
+          const x = -(len / 2 - 0.45) + ((len - 0.9) * j) / Math.max(1, n);
+          bx(out.detail, at(cdir, r1 - 0.62).addScaledVector(u, x), 0.07, 0.16, 0.2, STONE, true);
+        }
+      }
+
       const isDoor = w.L === 0 && doorFor.get(clusterOf.get(w.k)) === w.id;
       const wallBase = w.L === 0 && !isDoor;
       if (wallBase) this.wallFeet.push({ p: at(cdir, r0), n: nrm.clone(), u: u.clone(), len, color: w.color, id: w.id });
+      const shop = st.shop && w.L === 0 && len > 1.35 && onStreet(cdir, D) ? st.shop : null;
       if (isDoor && len > 1.1) {
-        panel(out.detail, cdir, r0, 1.06, 2.12, 0.02, TRIM);
-        panel(out.detail, cdir, r0, 0.86, 1.98, 0.04, DOOR);
-        // Planks and a knob.
-        for (const x of [-0.22, 0, 0.22]) {
-          const cd = cdir.clone().addScaledVector(u, x / D).normalize();
-          panel(out.detail, cd, r0 + 0.05, 0.03, 1.86, 0.05, WOOD_DARK);
+        const dc = st.doorCol;
+        const kind = st.door === 'double' && len < 1.45 ? 'plank' : st.door;
+        let topY = r0 + 2.12;
+        if (kind === 'arched') {
+          // Round-topped door in a stone arch.
+          archPanel(out.detail, cdir, r0, 1.22, 2.5, 0.02, STONE);
+          archPanel(out.detail, cdir, r0, 0.94, 2.3, 0.04, dc);
+          for (const x of [-0.24, 0, 0.24]) {
+            const cd = cdir.clone().addScaledVector(u, x / D).normalize();
+            panel(out.detail, cd, r0 + 0.05, 0.03, 1.8, 0.05, dc.clone().multiplyScalar(0.7));
+          }
+          // Keystone.
+          bx(out.detail, at(cdir, r0 + 2.38).addScaledVector(nrm, 0.02), 0.1, 0.05, 0.2, STONE.clone().multiplyScalar(1.1));
+          topY = r0 + 2.55;
+        } else if (kind === 'double') {
+          // Two panelled leaves and a fanlight.
+          panel(out.detail, cdir, r0, 1.4, 2.55, 0.02, TRIM);
+          panel(out.detail, cdir, r0, 1.16, 1.95, 0.04, dc);
+          panel(out.lit, cdir, r0 + 2.02, 1.16, 0.4, 0.04, null);
+          panel(out.detail, cdir, r0 + 1.95, 1.16, 0.07, 0.05, TRIM);
+          const inset = dc.clone().multiplyScalar(0.78);
+          for (const x of [-0.29, 0.29]) {
+            const cd = cdir.clone().addScaledVector(u, x / D).normalize();
+            panel(out.detail, cd, r0 + 0.18, 0.4, 0.62, 0.05, inset);
+            panel(out.detail, cd, r0 + 1.0, 0.4, 0.78, 0.05, inset);
+          }
+          panel(out.detail, cdir, r0 + 0.02, 0.03, 1.92, 0.055, dc.clone().multiplyScalar(0.6));
+          for (const x of [-0.08, 0.08]) gem(out.detail, at(cdir, r0 + 1.0).addScaledVector(u, x).addScaledVector(nrm, 0.08), 0.035, IRON);
+          topY = r0 + 2.55;
+        } else if (shop) {
+          // Shop door: glass in the top half.
+          panel(out.detail, cdir, r0, 1.06, 2.2, 0.02, shop.a);
+          panel(out.detail, cdir, r0, 0.86, 2.04, 0.04, dc);
+          panel(out.lit, cdir, r0 + 1.0, 0.62, 0.86, 0.05, null);
+          gem(out.detail, at(cdir, r0 + 1.0).addScaledVector(u, 0.32).addScaledVector(nrm, 0.07), 0.04, IRON);
+        } else {
+          panel(out.detail, cdir, r0, 1.06, 2.12, 0.02, TRIM);
+          panel(out.detail, cdir, r0, 0.86, 1.98, 0.04, dc);
+          // Planks and a knob.
+          for (const x of [-0.22, 0, 0.22]) {
+            const cd = cdir.clone().addScaledVector(u, x / D).normalize();
+            panel(out.detail, cd, r0 + 0.05, 0.03, 1.86, 0.05, dc.clone().multiplyScalar(0.72));
+          }
+          gem(out.detail, at(cdir, r0 + 1.0).addScaledVector(u, 0.3).addScaledVector(nrm, 0.07), 0.04, IRON);
         }
-        gem(out.detail, at(cdir, r0 + 1.0).addScaledVector(u, 0.3).addScaledVector(nrm, 0.07), 0.04, IRON);
         const stairOut = stairs(cdir, r0);
-        // A little roof over the door on two brackets.
-        lean(out.detail, cdir, r0 + 2.42, 1.6, 0.8, 0.3, roofCol.clone().multiplyScalar(0.95));
-        for (const sx of [-0.68, 0.68]) {
-          const bp = at(cdir, r0 + 1.95).addScaledVector(u, sx);
-          bx(out.detail, bp.addScaledVector(nrm, 0.3), 0.04, 0.3, 0.12, WOOD_DARK, true);
+        const canopy = shop ? 'awning' : st.canopy;
+        if (canopy === 'lean') {
+          // A little roof over the door on two brackets.
+          lean(out.detail, cdir, topY + 0.3, 1.6, 0.8, 0.3, roofCol.clone().multiplyScalar(0.95));
+          for (const sx of [-0.68, 0.68]) {
+            const bp = at(cdir, topY - 0.17).addScaledVector(u, sx);
+            bx(out.detail, bp.addScaledVector(nrm, 0.3), 0.04, 0.3, 0.12, WOOD_DARK, true);
+          }
+        } else if (canopy === 'hood') {
+          // A stone hood on two scrolls.
+          ledge(out.detail, cdir, topY + 0.08, 1.7, 0.3, 0.12, STONE);
+          ledge(out.detail, cdir, topY + 0.2, 1.8, 0.36, 0.07, STONE.clone().multiplyScalar(1.1));
+          for (const sx of [-0.72, 0.72]) bx(out.detail, at(cdir, topY - 0.25).addScaledVector(u, sx), 0.06, 0.13, 0.33, STONE, true);
+        } else if (canopy === 'awning') {
+          const sc = shop || { a: roofCol, b: TRIM };
+          lean(out.detail, cdir, topY + 0.32, 1.5, 0.85, 0.38, sc.a, sc.b, 5);
+        } else if (canopy === 'vine') {
+          // Flowering vine over the door.
+          const bc = BLOOM[Math.floor(hash(w.id, 41) * 2) === 0 ? 1 : 4];
+          for (let j = 0; j < 46; j++) {
+            const a = (j / 45) * Math.PI;
+            const rr = 0.85 + hash(w.id, j, 42) * 0.35;
+            const p = at(cdir, topY - 0.35)
+              .addScaledVector(u, Math.cos(a) * rr)
+              .addScaledVector(up, Math.sin(a) * rr * 0.75 + 0.05)
+              .addScaledVector(nrm, 0.08 + hash(w.id, j, 43) * 0.1);
+            gem(out.detail, p, 0.11 + hash(w.id, j, 44) * 0.05, hash(w.id, j, 45) < 0.55 ? bc : LEAF[j % 3]);
+          }
+          for (const sx of [-1, 1])
+            for (let j = 0; j < 8; j++) {
+              const p = at(cdir, r0 + 0.1 + j * 0.25).addScaledVector(u, sx * (0.95 + hash(w.id, j, sx + 47) * 0.1)).addScaledVector(nrm, 0.08);
+              gem(out.detail, p, 0.1, LEAF[(j + 1) % 3]);
+            }
         }
-        // Lantern beside the door.
-        const lp = at(cdir, r0 + 1.45).addScaledVector(u, 0.82).addScaledVector(nrm, 0.16);
-        bx(out.detail, lp.clone().addScaledVector(up, -0.05), 0.09, 0.09, 0.05, IRON, true);
-        bx(out.detail, lp.clone().addScaledVector(up, 0.24), 0.1, 0.1, 0.05, IRON, true);
-        bx(out.detail, at(cdir, r0 + 1.55).addScaledVector(u, 0.82).addScaledVector(nrm, 0.04), 0.025, 0.06, 0.03, IRON, true);
-        bx(out.lit, lp, 0.07, 0.07, 0.24, new THREE.Color(1, 1, 1));
-        this.doors.push({ p: at(cdir, r0), n: nrm.clone(), u: u.clone(), up: up.clone(), r0, stairOut, cluster: clusterOf.get(w.k), color: w.color });
-      } else if (len > 1.0 && hash(w.id, w.L, 3) < 0.78) {
-        const balcony = w.L > 0 && len > 1.7 && hash(w.id, w.L, 13) < 0.22 && !this.has(w.to, w.L - 1);
-        const wy = balcony ? r0 + 0.12 : r0 + (w.L === 0 ? 0.95 : 0.85);
-        const ww = balcony ? Math.min(0.7, len * 0.4) : Math.min(0.62, len * 0.45);
-        const wh = balcony ? 1.85 : 1.0;
-        panel(out.detail, cdir, wy - 0.08, ww + 0.16, wh + 0.16, 0.025, TRIM);
+        if (shop && !shopDone.has(clusterOf.get(w.k))) {
+          // A hanging sign beside the door.
+          shopDone.add(clusterOf.get(w.k));
+          const sx = st.lantern === 1 ? -0.95 : 0.95;
+          bx(out.detail, at(cdir, r0 + 2.62).addScaledVector(u, sx), 0.025, 0.36, 0.04, IRON, true);
+          const sp = at(cdir, r0 + 2.08).addScaledVector(u, sx).addScaledVector(nrm, 0.46);
+          bx(out.detail, sp, 0.03, 0.24, 0.48, shop.a, true);
+          for (const s2 of [-1, 1]) {
+            const ip = sp.clone().addScaledVector(up, 0.24).addScaledVector(u, s2 * 0.045);
+            gem(out.detail, ip, 0.11, shop.icon[0]);
+            if (shop.icon[1]) gem(out.detail, ip.clone().addScaledVector(nrm, 0.09).addScaledVector(up, 0.07), 0.06, shop.icon[1]);
+          }
+        }
+        if (st.lantern) {
+          // Lantern beside the door.
+          const lx = st.lantern * (kind === 'double' || kind === 'arched' ? 0.92 : 0.82);
+          const lp = at(cdir, r0 + 1.45).addScaledVector(u, lx).addScaledVector(nrm, 0.16);
+          bx(out.detail, lp.clone().addScaledVector(up, -0.05), 0.09, 0.09, 0.05, IRON, true);
+          bx(out.detail, lp.clone().addScaledVector(up, 0.24), 0.1, 0.1, 0.05, IRON, true);
+          bx(out.detail, at(cdir, r0 + 1.55).addScaledVector(u, lx).addScaledVector(nrm, 0.04), 0.025, 0.06, 0.03, IRON, true);
+          bx(out.lit, lp, 0.07, 0.07, 0.24, new THREE.Color(1, 1, 1));
+        }
+        this.doors.push({ p: at(cdir, r0), n: nrm.clone(), u: u.clone(), up: up.clone(), r0, stairOut, cluster: clusterOf.get(w.k), color: w.color, shop: !!shop });
+      } else if (shop) {
+        // Shop window: a wide display with a stall riser, a striped awning
+        // and a name board.
+        const ww = Math.min(len * 0.72, 1.6);
+        const wy = r0 + 0.55;
+        const wh = 1.45;
+        panel(out.detail, cdir, r0 + 0.1, ww + 0.24, wh + 0.6, 0.025, shop.a);
+        panel(out.lit, cdir, wy, ww, wh, 0.04, null);
+        panel(out.detail, cdir, wy, 0.05, wh, 0.05, shop.a);
+        panel(out.detail, cdir, r0 + 0.16, ww - 0.04, 0.3, 0.045, shop.a.clone().multiplyScalar(0.75));
+        ledge(out.detail, cdir, wy - 0.08, ww + 0.2, 0.14, 0.07, shop.b);
+        lean(out.detail, cdir, wy + wh + 0.32, ww + 0.5, 0.95, 0.42, shop.a, shop.b, 6);
+        panel(out.detail, cdir, wy + wh + 0.42, ww + 0.2, 0.36, 0.03, shop.b);
+        panel(out.detail, cdir, wy + wh + 0.47, ww, 0.26, 0.04, shop.a);
+        // Lettering: small marks along the board.
+        const nl = Math.max(3, Math.round(ww / 0.17));
+        for (let j = 0; j < nl; j++) {
+          const x = -ww / 2 + 0.12 + ((ww - 0.24) * j) / (nl - 1);
+          const cd = cdir.clone().addScaledVector(u, x / D).normalize();
+          panel(out.detail, cd, wy + wh + 0.52, 0.07, 0.14 + hash(w.id, j, 51) * 0.04, 0.05, shop.b);
+        }
+        // Goods on a stand outside.
+        const sp = at(cdir, r0).addScaledVector(nrm, 0.42);
+        bx(out.detail, sp, ww * 0.42, 0.24, 0.55, WOOD, true);
+        for (let j = 0; j < 9; j++) {
+          const p = sp
+            .clone()
+            .addScaledVector(up, 0.6)
+            .addScaledVector(u, (j / 8 - 0.5) * ww * 0.72)
+            .addScaledVector(nrm, (hash(w.id, j, 52) - 0.5) * 0.25);
+          gem(out.detail, p, 0.08 + hash(w.id, j, 53) * 0.04, shop.icon[j % shop.icon.length]);
+        }
+      } else if (len > 1.0 && hash(w.id, w.L, 3) < st.winRate) {
+        const balcony = w.L > 0 && len > 1.7 && hash(w.id, w.L, 13) < st.balconyRate && !this.has(w.to, w.L - 1);
+        const kind = balcony ? 'balcony' : st.win === 'tall' && w.L === 0 ? 'square' : st.win;
+        let wy, ww, wh;
+        if (kind === 'balcony') (wy = r0 + 0.12), (ww = Math.min(0.7, len * 0.4)), (wh = 1.85);
+        else if (kind === 'tall') (wy = r0 + 0.14), (ww = Math.min(0.66, len * 0.42)), (wh = 1.95);
+        else if (kind === 'small') (wy = r0 + (w.L === 0 ? 1.15 : 0.95)), (ww = Math.min(0.5, len * 0.4)), (wh = 0.7);
+        else if (kind === 'arched') (wy = r0 + (w.L === 0 ? 1.0 : 0.7)), (ww = Math.min(0.64, len * 0.42)), (wh = w.L === 0 ? 1.15 : 1.4);
+        else (wy = r0 + (w.L === 0 ? 0.95 : 0.85)), (ww = Math.min(0.62, len * 0.45)), (wh = 1.0);
+        const round = kind === 'arched';
+        const shape = round ? archPanel : panel;
+        // Surround.
+        const fr = st.surround === 'stone' ? 0.24 : 0.16;
+        const frCol =
+          st.surround === 'stone' ? STONE : st.surround === 'paint' ? col.clone().lerp(st.shutter, 0.18).multiplyScalar(0.8) : TRIM;
+        if (st.surround !== 'none') shape(out.detail, cdir, wy - fr / 2, ww + fr, wh + fr, 0.025, frCol);
         const lit = hash(w.id, w.L, 5) < 0.62;
-        panel(lit ? out.lit : out.dark, cdir, wy, ww, wh, 0.04, null);
+        shape(lit ? out.lit : out.dark, cdir, wy, ww, wh, 0.04, null);
         // Glazing bars.
-        panel(out.detail, cdir, wy + wh * 0.47, ww, 0.05, 0.05, TRIM);
-        panel(out.detail, cdir, wy, 0.04, wh, 0.05, TRIM);
-        const sillCol = TRIM;
-        if (balcony) {
+        const rect = round ? wh - ww / 2 : wh;
+        if (st.bars !== 'none') {
+          panel(out.detail, cdir, wy, 0.04, rect, 0.05, TRIM);
+          if (st.bars === 'grid') for (const f of [0.33, 0.66]) panel(out.detail, cdir, wy + rect * f, ww, 0.04, 0.05, TRIM);
+          else panel(out.detail, cdir, wy + rect * (round ? 0.98 : 0.47), ww, 0.05, 0.05, TRIM);
+        }
+        if (st.type === 'palazzo' && w.L === 0) {
+          // Iron grille on ground-floor windows.
+          for (const x of [-0.3, -0.1, 0.1, 0.3]) {
+            const cd = cdir.clone().addScaledVector(u, (x * ww) / D).normalize();
+            panel(out.detail, cd, wy, 0.03, rect, 0.09, IRON);
+          }
+          panel(out.detail, cdir, wy + rect * 0.5, ww, 0.03, 0.09, IRON);
+        }
+        if (kind === 'tall' && w.L > 0) {
+          // Juliet railing across the lower part.
+          const rw = ww + 0.2;
+          for (let j = 0; j <= 6; j++) bx(out.detail, at(cdir, r0 + 0.1).addScaledVector(nrm, 0.14).addScaledVector(u, -rw / 2 + (rw * j) / 6), 0.018, 0.018, 0.8, IRON);
+          bx(out.detail, at(cdir, r0 + 0.88).addScaledVector(nrm, 0.14), rw / 2 + 0.02, 0.035, 0.05, IRON, true);
+          ledge(out.detail, cdir, r0 + 0.02, rw + 0.1, 0.22, 0.08, STONE);
+        }
+        if (kind === 'balcony') {
           // Balcony: a stone slab, railing posts and a top rail.
           const bw = ww + 0.9, bd = 0.62;
           const bp = at(cdir, r0 - 0.14).addScaledVector(nrm, bd / 2);
@@ -767,10 +1177,11 @@ export class Buildings {
             bx(out.detail, fp, bw * 0.3, 0.09, 0.2, WOOD, true);
             flowers(out.detail, fp.clone().addScaledVector(up, 0.2), bw * 0.55, w.id + 1);
           }
-        } else {
-          ledge(out.detail, cdir, wy - 0.12, ww + 0.24, 0.12, 0.06, sillCol);
-          const box = hash(w.id, w.L, 21) < 0.5;
-          const awning = !box && w.L === 0 && len > 1.3 && hash(w.id, 23) < 0.55;
+        } else if (kind !== 'tall') {
+          ledge(out.detail, cdir, wy - 0.12, ww + 0.24, 0.12, 0.06, st.surround === 'stone' ? STONE : TRIM);
+          const laundry = w.L > 0 && len > 1.6 && hash(w.id, w.L, 31) < st.laundry;
+          const box = !laundry && hash(w.id, w.L, 21) < st.boxRate;
+          const awning = !box && !laundry && w.L === 0 && len > 1.3 && hash(w.id, 23) < st.awningRate;
           if (box) {
             // Window box with flowers.
             const fp = at(cdir, wy - 0.42).addScaledVector(nrm, 0.16);
@@ -782,29 +1193,66 @@ export class Buildings {
             const ac = hash(w.id, 29) < 0.5 ? roofCol : col.clone().multiplyScalar(0.8);
             lean(out.detail, cdir, wy + wh + 0.22, ww + 0.5, 0.62, 0.36, ac, TRIM, 5);
           }
-        }
-        if (!balcony && hash(w.id, w.L, 9) < 0.35 && len > 1.5) {
-          // Shutters, with slats.
-          const sh = roofCol.clone().lerp(col, 0.25);
-          tmp.copy(u);
-          const side = ww / 2 + 0.2;
-          for (const sgn of [-1, 1]) {
-            const cd = cdir.clone().addScaledVector(tmp, (sgn * side) / D).normalize();
-            panel(out.detail, cd, wy, 0.3, 1.0, 0.035, sh);
-            for (let j = 1; j < 6; j++) panel(out.detail, cd, wy + j * 0.166 - 0.012, 0.26, 0.024, 0.045, sh.clone().multiplyScalar(0.8));
+          if (laundry) {
+            // Washing on a line below the window.
+            const lw = Math.min(len - 0.5, 1.6);
+            const ly = wy - 0.3;
+            for (const sx of [-1, 1]) bx(out.detail, at(cdir, ly).addScaledVector(u, (sx * lw) / 2), 0.02, 0.3, 0.03, IRON, true);
+            bx(out.detail, at(cdir, ly + 0.02).addScaledVector(nrm, 0.58), lw / 2, 0.01, 0.012, IRON, true);
+            let x = -lw / 2 + 0.12;
+            let j = 0;
+            while (x < lw / 2 - 0.2) {
+              const cw = 0.2 + hash(w.id, j, 33) * 0.26;
+              const ch = 0.3 + hash(w.id, j, 34) * 0.35;
+              const cc = CLOTH[Math.floor(hash(w.id, j, 35) * CLOTH.length)];
+              const cp = at(cdir, ly + 0.02 - ch).addScaledVector(nrm, 0.58).addScaledVector(u, x + cw / 2);
+              bx(out.detail, cp, cw / 2, 0.012, ch, cc, true);
+              x += cw + 0.07;
+              j++;
+            }
           }
+        }
+        if (kind !== 'balcony' && hash(w.id, w.L, 9) < st.shutterRate && len > 1.5) {
+          // Shutters, with slats.
+          const sh = st.shutter;
+          const side = ww / 2 + 0.2 + (st.surround === 'stone' ? 0.05 : 0);
+          const sw = Math.min(0.34, ww / 2 + 0.02);
+          for (const sgn of [-1, 1]) {
+            const cd = cdir.clone().addScaledVector(u, (sgn * side) / D).normalize();
+            panel(out.detail, cd, wy, sw, rect, 0.035, sh);
+            const ns = Math.max(3, Math.round(rect / 0.17));
+            for (let j = 1; j < ns; j++) panel(out.detail, cd, wy + (j * rect) / ns - 0.012, sw - 0.04, 0.024, 0.045, sh.clone().multiplyScalar(0.8));
+          }
+        }
+      }
+      // Climbing plants on some walls (blooms on terrace houses).
+      if (w.L === 0 && !isDoor && !shop && len > 1.2 && hash(w.id, 61) < st.ivy) {
+        const sx = (hash(w.id, 62) < 0.5 ? -1 : 1) * (len / 2 - 0.35);
+        const hgt = Math.min(2.2 + hash(w.id, 63) * 2.6, this.has(w.v, 1) ? 4.8 : 2.5);
+        const n = Math.round(hgt * 14);
+        for (let j = 0; j < n; j++) {
+          const t = hash(w.id, j, 64);
+          const y = t * hgt;
+          const spread = 0.25 + 0.55 * Math.sin(Math.min(1, y / hgt + 0.15) * Math.PI) * (st.vine ? 1.2 : 1);
+          const x = sx + (hash(w.id, j, 65) - 0.5) * 2 * spread - Math.sign(sx) * 0.15;
+          const p = at(cdir, r0 + y).addScaledVector(u, x).addScaledVector(nrm, 0.07 + hash(w.id, j, 66) * 0.08);
+          const bloom = st.vine && hash(w.id, j, 67) < 0.45;
+          gem(out.detail, p, 0.1 + hash(w.id, j, 68) * 0.05, bloom ? BLOOM[hash(w.id, 69) < 0.5 ? 1 : 4] : LEAF[j % 3]);
         }
       }
     }
 
     // Roofs, and undersides of blocks with nothing below.
+    const pergolaDone = new Set();
     for (const [k, color] of this.blocks) {
       const v = Math.floor(k / 64), L = k % 64;
       setCur(k);
+      const st = styleOf(k);
       const D = this.datum.get(k);
       const r0 = D + L * LEVEL_H;
       const r1 = r0 + LEVEL_H;
-      const roofCol = ROOF_COLORS[color % ROOF_COLORS.length];
+      const RH = st.roofH;
+      const roofCol = st.roof;
       const pv = P(v);
       // No roof where something else crowns the block (the belfry).
       const hasRoof = !this.has(v, L + 1) && !this.openTop?.has(v);
@@ -818,7 +1266,7 @@ export class Buildings {
         const mB = mid(wp, v);
         const c = center(q);
         if (floating) {
-          const dark = WALL_COLORS[color % WALL_COLORS.length].clone().multiplyScalar(0.72);
+          const dark = houseCol(k, color).clone().multiplyScalar(0.72);
           const f = vault(v, L, q, i);
           const grid = [];
           for (let a = 0; a <= AN; a++) {
@@ -835,19 +1283,30 @@ export class Buildings {
         const highA = same(wn, L, k);
         const highB = same(wp, L, k);
         const highC = full.every(Boolean);
+        if (st.flat) {
+          // Tiled terrace floor inside the parapet.
+          const rf = r1 + 0.05;
+          let n = 0;
+          for (let j = 0; j < 4; j++) if (full[j]) n++;
+          const cc = n === 1 && !highA && !highB ? pv.clone().lerp(c, 0.92).normalize() : c;
+          const tc = TERRACE.clone().multiplyScalar(0.94 + hash(v, L, q) * 0.1);
+          tri(out.roof, at(pv, rf), at(mA, rf), at(cc, rf), tc, { v, L, add: [v, L + 1] });
+          tri(out.roof, at(pv, rf), at(cc, rf), at(mB, rf), tc, { v, L, add: [v, L + 1] });
+          continue;
+        }
         // Low points reach out past the wall.
         const eave = (p, away) => {
           const r = r1 - 0.12;
           const pt = at(p, r);
           tmp.copy(away).addScaledVector(cur.up, -away.dot(cur.up));
-          if (tmp.lengthSq() > 1e-12) pt.addScaledVector(tmp.normalize(), OVERHANG);
+          if (tmp.lengthSq() > 1e-12) pt.addScaledVector(tmp.normalize(), st.overhang);
           return pt;
         };
-        const V = at(pv, r1 + ROOF_H);
-        const A = highA ? at(mA, r1 + ROOF_H) : eave(mA, tmp.copy(mA).sub(pv).clone());
-        const B = highB ? at(mB, r1 + ROOF_H) : eave(mB, tmp.copy(mB).sub(pv).clone());
+        const V = at(pv, r1 + RH);
+        const A = highA ? at(mA, r1 + RH) : eave(mA, tmp.copy(mA).sub(pv).clone());
+        const B = highB ? at(mB, r1 + RH) : eave(mB, tmp.copy(mB).sub(pv).clone());
         let C;
-        if (highC) C = at(c, r1 + ROOF_H);
+        if (highC) C = at(c, r1 + RH);
         else {
           const away = c.clone();
           const cen = new THREE.Vector3();
@@ -870,31 +1329,71 @@ export class Buildings {
         if (lowA && lowC) quad(out.roof, C, A, down(A), down(C), edgeCol, { v, L, add: [v, L + 1] });
         if (lowC && lowB) quad(out.roof, B, C, down(C), down(B), edgeCol, { v, L, add: [v, L + 1] });
       }
-      // A chimney on some tops.
-      if (hasRoof && hash(v, L, 11) < 0.18) {
-        const p = pv.clone();
-        const s = 0.22;
-        tmp.set(0, 1, 0);
-        if (Math.abs(tmp.dot(cur.up)) > 0.9) tmp.set(1, 0, 0);
-        const e1 = tmp.cross(cur.up).normalize().clone();
-        const e2 = new THREE.Vector3().crossVectors(cur.up, e1);
-        const off = 0.55 / D;
-        const cp = p.clone().addScaledVector(e1, off).normalize();
-        const bot = r1 + ROOF_H * 0.3;
-        const top = r1 + ROOF_H + 0.75;
-        const cc = STONE.clone().multiplyScalar(1.1);
-        const pts = [
-          [-s, -s],
-          [s, -s],
-          [s, s],
-          [-s, s],
-        ].map(([x, y]) => cp.clone().addScaledVector(e1, x / D).addScaledVector(e2, y / D).normalize());
-        for (let j = 0; j < 4; j++) {
-          const a = pts[j], b = pts[(j + 1) % 4];
-          quad(out.detail, at(a, bot), at(b, bot), at(b, top), at(a, top), cc);
+      if (!hasRoof) continue;
+      // Local frame on top of the block for roof things.
+      up.copy(cur.up);
+      u.copy(P(g.neighbors[v][0])).sub(pv);
+      u.addScaledVector(up, -u.dot(up)).normalize();
+      nrm.crossVectors(u, up);
+      if (st.flat) {
+        const rf = r1 + 0.05;
+        const top = (x, z) => at(pv, rf).addScaledVector(u, x).addScaledVector(nrm, z);
+        if (st.pergola && !pergolaDone.has(clusterOf.get(k))) {
+          // Pergola with a vine, a table and two stools.
+          pergolaDone.add(clusterOf.get(k));
+          const h = 2.15, e = 0.95;
+          for (const [x, z] of [[-e, -e], [e, -e], [e, e], [-e, e]]) bx(out.detail, top(x, z), 0.05, 0.05, h, WOOD_DARK, true);
+          for (const z of [-e, e]) bx(out.detail, top(0, z).addScaledVector(up, h), e + 0.15, 0.05, 0.09, WOOD_DARK, true);
+          for (let j = 0; j < 7; j++) bx(out.detail, top(-e + (2 * e * j) / 6, 0).addScaledVector(up, h + 0.09), 0.03, e + 0.18, 0.06, WOOD, true);
+          for (let j = 0; j < 34; j++) {
+            const p = top((hash(v, j, 71) - 0.5) * 2.2, (hash(v, j, 72) - 0.5) * 2.2).addScaledVector(up, h + 0.18 + hash(v, j, 73) * 0.1);
+            gem(out.detail, p, 0.14 + hash(v, j, 74) * 0.06, hash(v, j, 75) < 0.25 ? BLOOM[4] : LEAF[j % 3]);
+          }
+          bx(out.detail, top(0, 0), 0.05, 0.05, 0.7, IRON, true);
+          bx(out.detail, top(0, 0).addScaledVector(up, 0.7), 0.36, 0.36, 0.05, TRIM, true);
+          for (const x of [-0.6, 0.6]) bx(out.detail, top(x, 0.1), 0.15, 0.15, 0.42, WOOD, true);
+        } else {
+          // Potted plants and a water tank.
+          for (let j = 0; j < 3; j++) {
+            const x = (hash(v, j, 76) - 0.5) * 2.2, z = (hash(v, j, 77) - 0.5) * 2.2;
+            bx(out.detail, top(x, z), 0.16, 0.16, 0.32, POT, true);
+            for (let m = 0; m < 5; m++)
+              gem(out.detail, top(x + (hash(v, j * 9 + m, 78) - 0.5) * 0.25, z + (hash(v, j * 9 + m, 79) - 0.5) * 0.25).addScaledVector(up, 0.42 + m * 0.05), 0.12, m === 4 ? BLOOM[(j + v) % BLOOM.length] : LEAF[m % 3]);
+          }
+          if (hash(v, L, 80) < 0.5) {
+            bx(out.detail, top(0.4, -0.5), 0.36, 0.36, 0.7, STONE, true);
+            bx(out.detail, top(0.4, -0.5).addScaledVector(up, 0.7), 0.4, 0.4, 0.06, STONE_DARK, true);
+          }
         }
-        quad(out.detail, at(pts[0], top), at(pts[1], top), at(pts[2], top), at(pts[3], top), STONE_DARK);
-        this.chimneys.push(at(cp, top + 0.1));
+      }
+      // A chimney on some tops.
+      if (hash(v, L, 11) < st.chimneyRate) {
+        const off = 0.55;
+        const cp = pv.clone().addScaledVector(u, off / D).normalize();
+        const bot = st.flat ? r1 : r1 + RH * 0.3;
+        const tall = st.chimney === 'pot' ? 0.55 : st.chimney === 'plaster' ? 0.85 : 0.75;
+        const topR = (st.flat ? r1 + 1.0 : r1 + RH) + tall;
+        if (st.chimney === 'plaster') {
+          // Plastered stack in the wall colour with a little roof.
+          const cc = houseCol(k, color);
+          const s2 = 0.3;
+          bx(out.detail, at(cp, bot), s2, s2, topR - bot, cc);
+          bx(out.detail, at(cp, topR), s2 + 0.06, s2 + 0.06, 0.06, TRIM);
+          for (const sx of [-1, 1]) bx(out.detail, at(cp, topR + 0.06).addScaledVector(u, sx * 0.18), 0.04, s2, 0.22, cc);
+          bx(out.detail, at(cp, topR + 0.28), s2 + 0.1, s2 + 0.1, 0.07, roofCol);
+          this.chimneys.push(at(cp, topR + 0.4));
+        } else if (st.chimney === 'pot') {
+          // Square stack with round clay pots.
+          bx(out.detail, at(cp, bot), 0.32, 0.22, topR - bot, STONE.clone().multiplyScalar(1.1));
+          bx(out.detail, at(cp, topR), 0.36, 0.26, 0.08, STONE_DARK);
+          for (const sx of [-0.15, 0.15]) bx(out.detail, at(cp, topR + 0.08).addScaledVector(u, sx), 0.08, 0.08, 0.32, POT, true);
+          this.chimneys.push(at(cp, topR + 0.45));
+        } else {
+          const s2 = 0.22;
+          bx(out.detail, at(cp, bot), s2, s2, topR - bot, STONE.clone().multiplyScalar(1.1));
+          bx(out.detail, at(cp, topR), s2 + 0.04, s2 + 0.04, 0.06, STONE_DARK);
+          this.chimneys.push(at(cp, topR + 0.1));
+        }
       }
     }
 
