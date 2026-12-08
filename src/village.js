@@ -1,8 +1,9 @@
 import * as THREE from 'three';
-import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
+import { mergeGeometries, mergeVertices } from 'three/addons/utils/BufferGeometryUtils.js';
 import { RADIUS, SEA, terrainHeight, meshSag, meshRadius } from './planet.js';
 import { LEVEL_H } from './buildings.js';
 import { Fisher } from './fisher.js';
+import { texturize, faceUV, SURF } from './textures.js';
 import { PLAN, streetSamples, distToLine, piazzaE, inPoly, streetDist } from './townplan.js';
 
 // Village life around the houses (temperate Mediterranean), laid out by the
@@ -93,15 +94,87 @@ const G = {
   cone: new THREE.ConeGeometry(1, 1, 7).translate(0, 0.5, 0),
 };
 
+// One worn sett, about 1 × 1 across and 1 high (scaled per stone): rounded
+// corners, sides that lean in a little, a domed top with small dents.
+function settGeometry(seed) {
+  const g = new THREE.BoxGeometry(1, 1, 1, 5, 2, 5).translate(0, 0.5, 0);
+  g.deleteAttribute('normal');
+  g.deleteAttribute('uv');
+  const geo = mergeVertices(g);
+  const p = geo.attributes.position;
+  const v = new THREE.Vector3();
+  const ph = [hash(seed, 1) * 6, hash(seed, 2) * 6, hash(seed, 3) * 6];
+  for (let i = 0; i < p.count; i++) {
+    v.fromBufferAttribute(p, i);
+    const t = v.y; // 0 bottom, 1 top
+    // Round the corners: pull square corners in toward a circle.
+    const m = Math.max(Math.abs(v.x), Math.abs(v.z));
+    const r = Math.hypot(v.x, v.z);
+    if (r > 1e-6) {
+      const k = 1 + (m / r - 1) * 0.45;
+      v.x *= k;
+      v.z *= k;
+    }
+    // Uneven outline.
+    const ang = Math.atan2(v.z, v.x);
+    const wob = 1 + 0.06 * Math.sin(ang * 2 + ph[0]) + 0.04 * Math.sin(ang * 3 + ph[1]);
+    const lean = 1.12 - 0.12 * t;
+    v.x *= wob * lean;
+    v.z *= wob * lean;
+    // Domed, worn top.
+    if (t > 0.99) {
+      const d = (v.x * v.x + v.z * v.z) * 4;
+      v.y = 1 - d * 0.1 + 0.05 * Math.sin(v.x * 7 + ph[2]) * Math.sin(v.z * 6 + ph[0]);
+    }
+    p.setXYZ(i, v.x, v.y, v.z);
+  }
+  geo.computeVertexNormals();
+  // Grain coordinates: across the top, a different patch per shape.
+  const uv = new Float32Array(p.count * 2);
+  for (let i = 0; i < p.count; i++) {
+    uv[i * 2] = p.getX(i) * 0.3 + seed * 0.37;
+    uv[i * 2 + 1] = p.getZ(i) * 0.3 + p.getY(i) * 0.05 + seed * 0.21;
+  }
+  geo.setAttribute('surfUv', new THREE.BufferAttribute(uv, 2));
+  return geo;
+}
+
+// Texture kind from the piece: rocks get stone grain, wood colours get wood
+// grain, and pale, grey or beige colours count as dressed stone.
+const _hsl = {};
+function surfOf(geo, col) {
+  if (geo === G.rock) return SURF.grain;
+  if (col === COL.wood || col === COL.woodDark || col === COL.trunk) return SURF.wood;
+  if (col === COL.iron) return SURF.none;
+  col.getHSL(_hsl);
+  if (_hsl.s < 0.38 && _hsl.l > 0.35 && _hsl.l < 0.93 && !(_hsl.h > 0.42 && _hsl.h < 0.75)) return SURF.stone;
+  return SURF.none;
+}
+
 // Collects pieces into one merged mesh (position, normal, color).
 class Batch {
   constructor() {
     this.geos = [];
   }
-  add(geo, m, col) {
+  add(geo, m, col, surf = surfOf(geo, col)) {
     const g = (geo.index ? geo.toNonIndexed() : geo.clone()).applyMatrix4(m);
     g.deleteAttribute('uv');
     const n = g.attributes.position.count;
+    // Texture kind and per-face texture coordinates (metres, from the
+    // piece's own origin so they stay small and exact).
+    const o = new THREE.Vector3().setFromMatrixPosition(m);
+    const up = o.clone().normalize();
+    const pa = g.attributes.position;
+    const uv = [];
+    const p0 = new THREE.Vector3(), p1 = new THREE.Vector3(), p2 = new THREE.Vector3();
+    for (let i = 0; i < n; i += 3) {
+      p0.fromBufferAttribute(pa, i);
+      p1.fromBufferAttribute(pa, i + 1);
+      p2.fromBufferAttribute(pa, i + 2);
+      faceUV(p0, p1, p2, up, o, uv);
+    }
+    g.setAttribute('surfUv', new THREE.Float32BufferAttribute(uv, 2));
+    g.setAttribute('surf', new THREE.Float32BufferAttribute(new Float32Array(n).fill(surf), 1));
     const c = new Float32Array(n * 3);
     for (let i = 0; i < n; i++) {
       // A little per-vertex variation keeps big surfaces from looking flat.
@@ -167,7 +240,7 @@ export class Village {
     this.group = new THREE.Group();
     this.colliders = [];
     this.mats = {
-      flat: new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.9, flatShading: true }),
+      flat: texturize(new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.9, flatShading: true }), [SURF.stone, SURF.grain, SURF.wood], 0, 'vflat'),
       smooth: new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.95 }),
       path: new THREE.MeshStandardMaterial({
         vertexColors: true,
@@ -183,7 +256,7 @@ export class Village {
       ),
       puff: new THREE.MeshStandardMaterial({ color: COL.smoke, roughness: 1 }),
       gull: new THREE.MeshStandardMaterial({ color: COL.gull, roughness: 0.9, flatShading: true, side: THREE.DoubleSide }),
-      cobble: new THREE.MeshStandardMaterial({ roughness: 0.9, flatShading: true }),
+      cobble: texturize(new THREE.MeshStandardMaterial({ roughness: 0.9 }), [SURF.grain], SURF.grain, 'sett'),
       flow: new THREE.MeshStandardMaterial({ map: flowTexture(), roughness: 0.25, polygonOffset: true, polygonOffsetFactor: -3, polygonOffsetUnits: -3 }),
       pool: new THREE.MeshStandardMaterial({ color: '#58aed6', roughness: 0.2 }),
       stream: null,
@@ -481,11 +554,13 @@ export class Village {
   }
   buildCobbles() {
     const _sd = new THREE.Vector3(), _p1 = new THREE.Vector3(), _p2 = new THREE.Vector3(), _n = new THREE.Vector3();
-    // Setts: low boxes with a bevelled top.
-    const cob = new THREE.CylinderGeometry(Math.SQRT1_2 * 0.9, Math.SQRT1_2, 1, 4, 1).rotateY(Math.PI / 4).translate(0, 0.5, 0).toNonIndexed();
-    cob.computeVertexNormals();
+    // Setts: worn stones with rounded corners and a domed, uneven top, in a
+    // few shapes so neighbours differ.
     const list = this.cobbles;
-    const cm = new THREE.InstancedMesh(cob, this.mats.cobble, Math.max(1, list.length));
+    const VAR = 4;
+    const geos = Array.from({ length: VAR }, (_, i) => settGeometry(i));
+    const meshes = geos.map((g) => new THREE.InstancedMesh(g, this.mats.cobble, Math.max(1, list.length)));
+    const counts = new Array(VAR).fill(0);
     const tone = [C('#d3c6aa'), C('#c2b393'), C('#ddd2bb'), C('#b5a78a'), C('#cbbfa3'), C('#a99b80')];
     const m = new THREE.Matrix4();
     for (const [j, [q, hint0, s, a, b]] of list.entries()) {
@@ -498,15 +573,20 @@ export class Village {
       const gA = (groundR(_p1.copy(q).addScaledVector(hint, ha).normalize()) - groundR(_p2.copy(q).addScaledVector(hint, -ha).normalize())) / Math.max(a, 0.1);
       const gB = (groundR(_p1.copy(q).addScaledVector(_sd, hb).normalize()) - groundR(_p2.copy(q).addScaledVector(_sd, -hb).normalize())) / Math.max(b, 0.1);
       _n.copy(q).addScaledVector(hint, -gA).addScaledVector(_sd, -gB).normalize();
-      const r = groundR(q) - 0.025;
+      const r = groundR(q) - 0.012;
       frameAt(_n, hint, r, a * k, 0.06 + hash(s, 5) * 0.02, b * k, m);
       m.setPosition(q.x * r, q.y * r, q.z * r);
-      cm.setMatrixAt(j, m);
-      cm.setColorAt(j, tone[Math.floor(hash(s, 6) * tone.length)]);
+      const vi = Math.floor(hash(s, 7) * VAR) % VAR;
+      const cm = meshes[vi];
+      cm.setMatrixAt(counts[vi], m);
+      cm.setColorAt(counts[vi], tone[Math.floor(hash(s, 6) * tone.length)]);
+      counts[vi]++;
     }
-    cm.count = list.length;
-    cm.receiveShadow = true;
-    this.group.add(cm);
+    meshes.forEach((cm, i) => {
+      cm.count = counts[i];
+      cm.receiveShadow = true;
+      this.group.add(cm);
+    });
   }
 
   // Strip of quads between rows of ground points.
@@ -863,7 +943,7 @@ export class Village {
       const tg = edge[Math.min(edge.length - 1, i + 1)].clone().sub(edge[Math.max(0, i - 1)]);
       const tone = hash(i, 101) < 0.5 ? COL.stone : COL.stoneB;
       this.flat.add(G.box, frameAt(d, tg, RADIUS + SEA - 2.2, 0.56, top - (RADIUS + SEA - 2.2) - 0.02, 0.7), tone);
-      this.flat.add(G.box, frameAt(d, tg, top - 0.05, 0.57, 0.16, 0.78), C('#e6dcc6'));
+      this.flat.add(G.box, frameAt(d, tg, top - 0.05, 0.53, 0.16, 0.78), hash(i, 109) < 0.5 ? C('#cfc4ab') : C('#c2b69c'));
       this.markMask(d, 0.6);
       if (i % 8 === 4) {
         const n = tg.clone().cross(d).normalize();

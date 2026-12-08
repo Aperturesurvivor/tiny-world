@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import { surfaceRadius } from './planet.js';
 import { SEA_R } from './water.js';
+import { texturize, faceUV, SURF } from './textures.js';
 const RADIUS_FALLBACK = 140;
 
 // Blocks sit on grid corners, stacked in levels. Every shape comes from the
@@ -37,6 +38,7 @@ const C = (list) => list.map((c) => new THREE.Color(c));
 // Per-house palettes (see houseStyle).
 const SHUTTER_COLS = C(['#4f7f5a', '#3e6f8f', '#6b4a32', '#8e3b2f', '#2f7a78', '#7c8a96', '#c9a94e', '#5d7a3a']);
 const DOOR_COLS = C(['#7a4a2c', '#3f6b4a', '#2f5d86', '#8e3b2f', '#2f7a78', '#2d2a28', '#b8862f', '#5c3a5e']);
+const WOODS = new Set([WOOD, WOOD_DARK, DOOR, SOFFIT, ...SHUTTER_COLS, ...DOOR_COLS]);
 const ROOF_SET = C(['#c8582e', '#d06a3a', '#b8502c', '#a8492a', '#d9825b', '#8a4f34', '#7d8a92', '#9c5a3c']);
 const TERRACE = new THREE.Color('#c99a74');
 const POT = new THREE.Color('#b5653a');
@@ -216,6 +218,10 @@ export class Buildings {
     roofMat.shadowSide = THREE.DoubleSide;
     // Closed curved walls: cast shadows from back faces (no stripes).
     wallMat.shadowSide = THREE.BackSide;
+    // Code textures: plaster and stone on walls, tiles on roofs, wood grain.
+    texturize(wallMat, [SURF.plaster, SURF.stone], 0, 'bwall');
+    texturize(flatMat, [SURF.plaster, SURF.stone, SURF.wood], 0, 'bflat');
+    texturize(roofMat, [SURF.roof], 0, 'broof');
     this.sunDir = { value: new THREE.Vector3(0, 1, 0) };
     const glassMat = (lit) => {
       const m = new THREE.MeshStandardMaterial({
@@ -382,18 +388,35 @@ export class Buildings {
     };
 
     const out = {
-      wall: { pos: [], col: [], pick: [] },
-      smooth: { pos: [], col: [], nrm: [], pick: [] },
-      roof: { pos: [], col: [], pick: [] },
-      detail: { pos: [], col: [] },
+      wall: { pos: [], col: [], pick: [], surf: [], uv: [] },
+      smooth: { pos: [], col: [], nrm: [], pick: [], surf: [], uv: [] },
+      roof: { pos: [], col: [], pick: [], surf: [], uv: [] },
+      detail: { pos: [], col: [], surf: [], uv: [] },
       lit: { pos: [] },
       dark: { pos: [] },
+    };
+    // Surface kind for the texture shader: set S.surf around a group of
+    // calls, else it comes from the colour (stone, wood) or the mesh.
+    const S = { surf: null };
+    const _org = new THREE.Vector3();
+    const kindOf = (o, c) => {
+      if (o === out.roof) return SURF.roof;
+      if (S.surf !== null) return S.surf;
+      if (WOODS.has(c)) return SURF.wood;
+      if (c === STONE || c === STONE_DARK) return SURF.stone;
+      return o === out.detail ? SURF.none : SURF.plaster;
     };
     const tri = (o, a, b, c, col, pick) => {
       o.pos.push(a.x, a.y, a.z, b.x, b.y, b.z, c.x, c.y, c.z);
       if (o.col) {
         const cols = Array.isArray(col) ? col : [col, col, col];
         for (const k of cols) o.col.push(k.r, k.g, k.b);
+      }
+      if (o.surf) {
+        const nu = faceUV(a, b, c, cur.up, _org.copy(cur.up).multiplyScalar(cur.D), o.uv);
+        let k = kindOf(o, Array.isArray(col) ? col[0] : col);
+        if (o === out.roof) k = nu > 0.2 && nu < 0.97 ? SURF.roof : SURF.none;
+        o.surf.push(k, k, k);
       }
       if (o.pick) o.pick.push(pick);
     };
@@ -809,9 +832,15 @@ export class Buildings {
         return at(d, r).addScaledVector(norms[i], off);
       };
       const last = closed ? n : n - 1;
+      // Texture u: distance along the wall, so it runs on round corners.
+      let su = 0;
       for (let i = 0; i < last; i++) {
         const j = (i + 1) % n;
         const w = ring[i].w;
+        const segU = [su, su + pt(i, rA).distanceTo(pt(j, rA))];
+        su = segU[1];
+        const qu = [segU[0], segU[1], segU[1], segU[0]];
+        const qv = [rA - cur.D, rA - cur.D, rB - cur.D, rB - cur.D];
         const cA = typeof colA === 'function' ? colA(w) : colA;
         const cB = typeof colB === 'function' ? colB(w) : colB;
         const quadPts = [pt(i, rA), pt(j, rA), pt(j, rB), pt(i, rB)];
@@ -827,6 +856,8 @@ export class Buildings {
             out.smooth.pos.push(q.x, q.y, q.z);
             out.smooth.nrm.push(qn[k].x, qn[k].y, qn[k].z);
             out.smooth.col.push(qc[k].r, qc[k].g, qc[k].b);
+            out.smooth.surf.push(S.surf ?? SURF.plaster);
+            out.smooth.uv.push(qu[k], qv[k]);
           }
           out.smooth.pick.push(pick);
         }
@@ -875,12 +906,15 @@ export class Buildings {
           // A rounded trim band at the floor line (stone on a palazzo).
           const bc = st.type === 'palazzo' ? STONE : TRIM;
           const th = st.type === 'palazzo' ? 0.26 : 0.16;
+          S.surf = st.type === 'palazzo' ? SURF.stone : SURF.plaster;
           extrude(ring, lp.closed, r0 - th, r0 + 0.02, bc, bc, 0.05, pk);
           cap(ring, lp.closed, r0 + 0.02, 0, 0.05, bc, pk);
+          S.surf = null;
         }
       } else {
         const b0 = base.get(w0.k);
         const pk0 = (w) => ({ v: w.v, L: 0, add: [w.to, 0] });
+        S.surf = st.base === 'plaster' ? SURF.plaster : SURF.stone;
         if (st.base === 'rustic') {
           // Tall stone base with joints.
           extrude(ring, lp.closed, b0, r0 + 0.95, STONE_DARK, STONE, 0.08, pk0);
@@ -896,6 +930,7 @@ export class Buildings {
           extrude(ring, lp.closed, b0, r0 + 0.1, STONE_DARK, STONE, 0.08, pk0);
           cap(ring, lp.closed, r0 + 0.1, 0, 0.08, STONE, pk0);
         }
+        S.surf = null;
       }
       // Top of the wall where nothing stands above it.
       const topRuns = runsOf(ring, lp.closed, (w) => !this.has(w.v, L + 1) && !this.openTop?.has(w.v));
@@ -1444,6 +1479,8 @@ export class Buildings {
       if (o.col) geo.setAttribute('color', new THREE.Float32BufferAttribute(o.col, 3));
       if (o.nrm) geo.setAttribute('normal', new THREE.Float32BufferAttribute(o.nrm, 3));
       else geo.computeVertexNormals();
+      if (o.surf) geo.setAttribute('surf', new THREE.Float32BufferAttribute(o.surf, 1));
+      if (o.uv) geo.setAttribute('surfUv', new THREE.Float32BufferAttribute(o.uv, 2));
       geo.computeBoundingSphere();
       mesh.geometry.dispose();
       mesh.geometry = geo;

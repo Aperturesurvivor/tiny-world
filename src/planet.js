@@ -2,6 +2,7 @@ import * as THREE from 'three';
 import { mergeVertices } from 'three/addons/utils/BufferGeometryUtils.js';
 import { fbm, mulberry32 } from './noise.js';
 import { addWind } from './wind.js';
+import { texturize, faceUV, SURF } from './textures.js';
 
 export const RADIUS = 140;
 export const SEA = 0; // sea level, as height above RADIUS
@@ -396,11 +397,16 @@ export function buildScatter(seed = 7, clearDir = null, clearMeters = 7) {
   const rockSide = (rockGeo.boundingBox.max.x - rockGeo.boundingBox.min.x + rockGeo.boundingBox.max.z - rockGeo.boundingBox.min.z) / 4;
   const rocks = new THREE.InstancedMesh(
     rockGeo,
-    addWind(new THREE.MeshStandardMaterial({ color: '#ffffff', roughness: 0.95, flatShading: true }), {
-      amp: 0,
-      base: [-0.55, 0.45],
-      moss: true,
-    }),
+    texturize(
+      addWind(new THREE.MeshStandardMaterial({ color: '#ffffff', roughness: 0.95, flatShading: true }), {
+        amp: 0,
+        base: [-0.55, 0.45],
+        moss: true,
+      }),
+      [SURF.grain],
+      SURF.grain,
+      'rock',
+    ),
     rockCount,
   );
   const rockColor = new THREE.Color();
@@ -654,6 +660,17 @@ export function jitteredRock() {
     p.setXYZ(i, v.x, v.y, v.z);
   }
   geo.computeVertexNormals();
+  // Texture coordinates for the stone grain, per chiselled face.
+  const uv = [];
+  const a = new THREE.Vector3(), b = new THREE.Vector3(), c = new THREE.Vector3();
+  const up = new THREE.Vector3(0, 1, 0), o = new THREE.Vector3();
+  for (let i = 0; i < p.count; i += 3) {
+    a.fromBufferAttribute(p, i);
+    b.fromBufferAttribute(p, i + 1);
+    c.fromBufferAttribute(p, i + 2);
+    faceUV(a, b, c, up, o, uv);
+  }
+  geo.setAttribute('surfUv', new THREE.Float32BufferAttribute(uv, 2));
   return geo;
 }
 
