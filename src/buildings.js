@@ -1103,10 +1103,11 @@ export class Buildings {
           const cd = cdir.clone().addScaledVector(u, x / D).normalize();
           panel(out.detail, cd, wy + wh + 0.52, 0.07, 0.14 + hash(w.id, j, 51) * 0.04, 0.05, shop.b);
         }
-        // Goods on a stand outside.
+        // Goods on a stand outside (not where the street is far below).
         // (legs reach down to the street below the floor)
         const sp = at(cdir, r0).addScaledVector(nrm, 0.42);
         const gr = Math.min(r0, groundAt(sp)) - 0.05;
+        if (r0 - gr < 0.55) {
         const standTop = Math.max(r0, gr + 0.75);
         const sb = at(cdir, standTop - 0.12).addScaledVector(nrm, 0.42);
         bx(out.detail, sb, ww * 0.42, 0.26, 0.12, WOOD, true);
@@ -1120,6 +1121,7 @@ export class Buildings {
             .addScaledVector(u, (j / 8 - 0.5) * ww * 0.72)
             .addScaledVector(nrm, (hash(w.id, j, 52) - 0.5) * 0.25);
           gem(out.detail, p, 0.08 + hash(w.id, j, 53) * 0.04, shop.icon[j % shop.icon.length]);
+        }
         }
       } else if (len > 1.0 && hash(w.id, w.L, 3) < st.winRate) {
         const balcony = w.L > 0 && len > 1.7 && hash(w.id, w.L, 13) < st.balconyRate && !this.has(w.to, w.L - 1);

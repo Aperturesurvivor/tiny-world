@@ -443,6 +443,18 @@ export class Village {
             const q = d.clone().addScaledVector(side, o / RADIUS).normalize();
             this.addCobble(q, tang, ri * 977 + i * 31 + Math.round(o * 10), 0.32, SW - 0.025);
           }
+        } else if (rt.kind === 'lane' && i % 2 === 0) {
+          // Lanes: big flat flagstones, laid a little at random.
+          let o = -hwL + 0.1 + hash(ri, i, 12) * 0.2;
+          let j = 0;
+          while (o < hwR - 0.2) {
+            const wdt = 0.42 + hash(ri, i, j + 13) * 0.22;
+            const q = d.clone().addScaledVector(side, (o + wdt / 2) / RADIUS).normalize();
+            const t2 = tang.clone().applyAxisAngle(d, (hash(ri, i, j + 40) - 0.5) * 0.35);
+            this.addCobble(q, t2, ri * 977 + i * 31 + j, 0.66 + hash(ri, i, j + 60) * 0.06, wdt - 0.05, true);
+            o += wdt;
+            j++;
+          }
         } else if (rt.kind === 'alley') {
           // Steps: a stone lip for every 0.2 m of climb.
           const h = groundR(d);
@@ -468,6 +480,7 @@ export class Village {
     this.cobbles.push([q.clone(), hint.clone(), seed, a, b]);
   }
   buildCobbles() {
+    const _sd = new THREE.Vector3(), _p1 = new THREE.Vector3(), _p2 = new THREE.Vector3(), _n = new THREE.Vector3();
     // Setts: low boxes with a bevelled top.
     const cob = new THREE.CylinderGeometry(Math.SQRT1_2 * 0.9, Math.SQRT1_2, 1, 4, 1).rotateY(Math.PI / 4).translate(0, 0.5, 0).toNonIndexed();
     cob.computeVertexNormals();
@@ -478,7 +491,16 @@ export class Village {
     for (const [j, [q, hint0, s, a, b]] of list.entries()) {
       const hint = hint0.clone().applyAxisAngle(q, (hash(s, 4) - 0.5) * 0.12);
       const k = 0.97 + hash(s, 3) * 0.03;
-      frameAt(q, hint, groundR(q) - 0.025, a * k, 0.06 + hash(s, 5) * 0.02, b * k, m);
+      // Tilt each stone to the slope of the ground under it.
+      hint.addScaledVector(q, -hint.dot(q)).normalize();
+      _sd.crossVectors(hint, q);
+      const ha = (a * 0.5) / RADIUS, hb = (b * 0.5) / RADIUS;
+      const gA = (groundR(_p1.copy(q).addScaledVector(hint, ha).normalize()) - groundR(_p2.copy(q).addScaledVector(hint, -ha).normalize())) / Math.max(a, 0.1);
+      const gB = (groundR(_p1.copy(q).addScaledVector(_sd, hb).normalize()) - groundR(_p2.copy(q).addScaledVector(_sd, -hb).normalize())) / Math.max(b, 0.1);
+      _n.copy(q).addScaledVector(hint, -gA).addScaledVector(_sd, -gB).normalize();
+      const r = groundR(q) - 0.025;
+      frameAt(_n, hint, r, a * k, 0.06 + hash(s, 5) * 0.02, b * k, m);
+      m.setPosition(q.x * r, q.y * r, q.z * r);
       cm.setMatrixAt(j, m);
       cm.setColorAt(j, tone[Math.floor(hash(s, 6) * tone.length)]);
     }
@@ -490,7 +512,7 @@ export class Village {
   // Strip of quads between rows of ground points.
   ribbon(rows, kind = 'track') {
     const pave = kind !== 'track';
-    const grout = kind === 'main';
+    const grout = kind === 'main' || kind === 'lane';
     const vtx = (d, edge) => {
       const r = groundR(d) + 0.03;
       this.pathPos.push(d.x * r, d.y * r, d.z * r);
