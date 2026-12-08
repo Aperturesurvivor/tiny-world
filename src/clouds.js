@@ -94,17 +94,18 @@ export function buildClouds(seed = 31) {
         vec3 V = normalize(cameraPosition - vWorld);
         vec3 up = normalize(vWorld);
         float ndl = dot(n, uSun);
-        float wrap = smoothstep(-0.45, 0.8, ndl);
+        // Cel: a lit side and a shade side, with a soft but short edge.
+        float wrap = smoothstep(-0.08, 0.04, ndl) * 0.75 + smoothstep(0.45, 0.55, ndl) * 0.25;
         // Cooler, darker undersides: mostly from the whole cloud's flat base,
         // a little from each puff, so a cloud reads as one shape.
         float under = smoothstep(-0.6, 0.4, dot(n, up));
-        float base = smoothstep(-0.1, 1.0, vBase);
+        float base = smoothstep(0.12, 0.22, vBase);
         float lift = mix(under, base, 0.7);
         vec3 col = uAmbient * mix(0.6, 1.0, lift) + uSunColor * wrap * mix(0.7, 1.0, base) * 0.95;
         // Silver lining when looking toward the sun.
-        float rim = pow(1.0 - abs(dot(n, V)), 3.0);
+        float rim = smoothstep(0.6, 0.66, pow(1.0 - abs(dot(n, V)), 3.0));
         float back = pow(max(dot(-V, uSun), 0.0), 6.0);
-        col += uSunColor * rim * (0.25 + back * 1.6);
+        col += uSunColor * rim * (0.12 + back * 1.2);
         // Sunset tint, strongest on the lit side.
         col += uDusk * (0.35 + 0.65 * wrap);
         // Never bright enough to bloom (seen from space there is no fog to soften them).

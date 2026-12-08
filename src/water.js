@@ -138,22 +138,24 @@ export function buildWater() {
         vec3 rg = vec3(vnoise(rq + vec3(0.15, 0.0, 0.0)), vnoise(rq + vec3(0.0, 0.15, 0.0)), vnoise(rq + vec3(0.0, 0.0, 0.15))) - r0;
         rg = rg / 0.15;
         rg -= n * dot(rg, n);
-        n = normalize(n - rg * 0.12 * detail * smoothstep(0.2, 1.5, depth));
+        n = normalize(n - rg * 0.05 * detail * smoothstep(0.2, 1.5, depth));
 
         vec3 shallow = vec3(0.1, 0.56, 0.6);
         vec3 mid = vec3(0.03, 0.36, 0.55);
         vec3 deep = vec3(0.01, 0.13, 0.42);
-        vec3 col = mix(shallow, mid, smoothstep(0.3, 2.5, depth));
-        col = mix(col, deep, smoothstep(2.5, 8.0, depth));
+        // Cel: crisp depth bands instead of a smooth fade.
+        float dw = fwidth(depth) + 0.02;
+        vec3 col = mix(shallow, mid, smoothstep(1.1 - dw, 1.1 + dw, depth));
+        col = mix(col, deep, smoothstep(3.7, 4.7, depth));
 
         // Open-water swirl lines: thin contours of slow drifting noise.
         vec3 q = vWorld * 0.12;
         float sw = vnoise(q + vec3(uTime * 0.05, 0.0, uTime * 0.03)) * 0.7
                  + vnoise(q * 2.1 - vec3(0.0, uTime * 0.07, 0.0)) * 0.3;
-        float lineW = fwidth(sw) * 1.2 + 0.004;
+        float lineW = fwidth(sw) * 1.6 + 0.009;
         float line = 1.0 - smoothstep(lineW * 0.5, lineW, abs(sw - 0.5));
         float mask = smoothstep(0.5, 0.68, vnoise(vWorld * 0.04 + vec3(uTime * 0.01)));
-        float foamOpen = line * mask * smoothstep(1.5, 5.0, depth) * 0.9 * detail;
+        float foamOpen = line * mask * smoothstep(1.5, 5.0, depth) * detail;
 
         // Shore: bands that roll in toward the beach, plus a bright rim.
         float band = fract(depth * 0.42 + uTime * 0.2);
@@ -170,12 +172,14 @@ export function buildWater() {
 
         // Lighting with a cartoon sun glint.
         float ndl = max(dot(n, uSun), 0.0);
-        vec3 lit = col * (uAmbient + uSunColor * (0.3 + 0.7 * ndl));
+        float litBand = 0.55 + 0.45 * smoothstep(0.1, 0.16, ndl);
+        vec3 lit = col * (uAmbient + uSunColor * litBand);
         vec3 H = normalize(uSun + V);
         float spec = pow(max(dot(n, H), 0.0), 220.0);
-        spec = smoothstep(0.25, 0.4, spec) * 1.6;
+        spec = smoothstep(0.5, 0.56, spec) * 0.9;
         float fres = pow(1.0 - max(dot(n, V), 0.0), 3.0);
-        lit = mix(lit, uSkyColor * (0.6 + 0.4 * ndl), fres * 0.5);
+        // Sky reflection only at grazing angles, as one flat band.
+        lit = mix(lit, uSkyColor * (0.6 + 0.4 * litBand), smoothstep(0.42, 0.5, fres) * 0.35);
         lit += uSunColor * spec;
 
         vec3 foamCol = vec3(0.96, 0.98, 1.0) * min(uAmbient * 1.2 + uSunColor * 0.7, vec3(1.05));
