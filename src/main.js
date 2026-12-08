@@ -59,7 +59,7 @@ scene.add(fire.group);
 colliders.push({ kind: 'tree', p: fireDir.clone().multiplyScalar(surfaceRadius(fireDir)), r: 0.6 });
 
 const grassField = new GrassField(fireDir, 1.4);
-scene.add(grassField.mesh);
+scene.add(grassField.group);
 
 const clouds = buildClouds();
 scene.add(clouds.group);
@@ -90,6 +90,7 @@ scene.add(hemi);
 // --- Player ----------------------------------------------------------------
 const player = new Player(camera, colliders);
 player.spawn(spawnDir, fire.group.position);
+grassField.rebuildNow(player.pos);
 
 // --- Time of day -----------------------------------------------------------
 const axis = new THREE.Vector3().crossVectors(spawnDir, east).normalize();

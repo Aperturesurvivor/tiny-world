@@ -2,7 +2,7 @@
 // across the land because the phase depends on each plant's world position.
 export const wind = { uTime: { value: 0 } };
 
-export function addWind(mat, { amp = 0.1, height = 1, tint = false } = {}) {
+export function addWind(mat, { amp = 0.1, height = 1, tint = false, fade = null } = {}) {
   const a = amp.toFixed(4);
   const b = (amp * 0.6).toFixed(4);
   const hgt = height.toFixed(4);
@@ -20,6 +20,9 @@ export function addWind(mat, { amp = 0.1, height = 1, tint = false } = {}) {
         #else
           vec3 wBase = (modelMatrix * vec4(0.0, 0.0, 0.0, 1.0)).xyz;
         #endif
+        ${fade ? `// Shrink smoothly with distance so plants never pop in.
+        float wDist = distance(wBase, cameraPosition);
+        transformed *= 1.0 - smoothstep(${fade[0].toFixed(2)}, ${fade[1].toFixed(2)}, wDist);` : ''}
         float wPh = dot(wBase, vec3(0.11, 0.07, 0.13));
         float gust = 0.5 + 0.5 * sin(uTime * 0.4 + dot(wBase, vec3(0.021, 0.013, 0.027)));
         float sw = (sin(uTime * 1.9 + wPh) * 0.65 + sin(uTime * 3.3 + wPh * 1.7) * 0.35) * (0.35 + 0.65 * gust);
@@ -35,6 +38,6 @@ export function addWind(mat, { amp = 0.1, height = 1, tint = false } = {}) {
         );
     }
   };
-  mat.customProgramCacheKey = () => `wind-${a}-${hgt}-${tint}`;
+  mat.customProgramCacheKey = () => `wind-${a}-${hgt}-${tint}-${fade}`;
   return mat;
 }

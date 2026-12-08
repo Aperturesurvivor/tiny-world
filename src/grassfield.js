@@ -2,15 +2,24 @@ import * as THREE from 'three';
 import { RADIUS, SEA, terrainHeight, tuftGeometry } from './planet.js';
 import { addWind } from './wind.js';
 
-// Dense grass near the player. Tufts come from a fixed grid on an
-// equal-angle cube map of the sphere, so they are stable as the field moves.
-// Each sample belongs to exactly one cube face, so face seams have no gaps.
+// Dense grass near the player.
+// - Tufts come from a fixed grid on an equal-angle cube map of the sphere, so
+//   they never move when the field is rebuilt. Each sample belongs to exactly
+//   one cube face, so face seams have no gaps.
+// - The shader shrinks tufts smoothly with camera distance (FADE_START..FADE_END),
+//   so nothing pops in at the edge.
+// - Rebuilds are spread over several frames into a second buffer, then swapped,
+//   so there is no frame hitch. FADE_END leaves margin for the player moving
+//   while a rebuild runs.
 
-const FIELD_R = 26; // metres
-const CELL = 0.75; // metres
+const FIELD_R = 62; // metres covered by one build
+const FADE_START = 30;
+const FADE_END = 48;
+const CELL = 0.8; // metres
 const PER_CELL = 2;
-const REBUILD_AFTER = 4; // metres moved
-const MAX = 12000;
+const REBUILD_AFTER = 5; // metres moved
+const MAX = 48000;
+const BUDGET_MS = 3; // build time per frame
 
 const FACES = [
   { n: new THREE.Vector3(1, 0, 0), a: new THREE.Vector3(0, 0, -1), b: new THREE.Vector3(0, 1, 0) },
@@ -52,27 +61,74 @@ const _c = new THREE.Color();
 
 export class GrassField {
   constructor(clearDir = null, clearMeters = 1.4) {
-    this.mesh = new THREE.InstancedMesh(
-      tuftGeometry(),
-      addWind(new THREE.MeshStandardMaterial({ color: '#ffffff', roughness: 1 }), { amp: 0.16, height: 0.55, tint: true }),
-      MAX,
-    );
-    this.mesh.count = 0;
-    this.mesh.receiveShadow = true;
-    this.mesh.frustumCulled = false;
-    this.mesh.setColorAt(0, _c.set(1, 1, 1));
+    const geo = tuftGeometry();
+    const mat = addWind(new THREE.MeshStandardMaterial({ color: '#ffffff', roughness: 1 }), {
+      amp: 0.16,
+      height: 0.55,
+      tint: true,
+      fade: [FADE_START, FADE_END],
+    });
+    this.buffers = [0, 1].map(() => {
+      const mesh = new THREE.InstancedMesh(geo, mat, MAX);
+      mesh.count = 0;
+      mesh.receiveShadow = true;
+      mesh.frustumCulled = false;
+      mesh.visible = false;
+      mesh.setColorAt(0, _c.set(1, 1, 1));
+      return mesh;
+    });
+    this.group = new THREE.Group();
+    this.group.add(...this.buffers);
+    this.active = 0;
+    this.job = null;
     this.last = new THREE.Vector3(1e9, 0, 0);
     this.clearDir = clearDir;
     this.clearCos = Math.cos(clearMeters / RADIUS);
   }
 
-  update(playerPos, force = false) {
-    if (!force && playerPos.distanceTo(this.last) < REBUILD_AFTER) return;
+  // Call every frame.
+  update(playerPos) {
+    if (!this.job && playerPos.distanceTo(this.last) >= REBUILD_AFTER) {
+      this.last.copy(playerPos);
+      const target = this.buffers[1 - this.active];
+      this.job = { target, it: this.build(playerPos.clone().normalize(), target) };
+    }
+    if (this.job) {
+      const t0 = performance.now();
+      while (performance.now() - t0 < BUDGET_MS) {
+        if (this.job.it.next().done) {
+          this.swap();
+          break;
+        }
+      }
+    }
+  }
+
+  // Build the whole field now (first frame, teleports, tests).
+  rebuildNow(playerPos) {
     this.last.copy(playerPos);
-    const pd = playerPos.clone().normalize();
+    const target = this.buffers[1 - this.active];
+    const it = this.build(playerPos.clone().normalize(), target);
+    while (!it.next().done);
+    this.job = { target };
+    this.swap();
+    return target.count;
+  }
+
+  swap() {
+    const { target } = this.job;
+    target.instanceMatrix.needsUpdate = true;
+    target.instanceColor.needsUpdate = true;
+    target.visible = true;
+    this.buffers[this.active].visible = false;
+    this.active = this.buffers.indexOf(target);
+    this.job = null;
+  }
+
+  *build(pd, mesh) {
     const maxAng = FIELD_R / RADIUS;
     const cosMax = Math.cos(maxAng);
-    const win = Math.ceil(maxAng * K / STEP) + 2;
+    const win = Math.ceil((maxAng * K) / STEP) + 2;
     let n = 0;
     for (let f = 0; f < 6; f++) {
       const F = FACES[f];
@@ -93,17 +149,12 @@ export class GrassField {
               .addScaledVector(F.b, Math.tan(v / K))
               .normalize();
             if (dominantFace(_d) !== f) continue;
-            const c = _d.dot(pd);
-            if (c < cosMax) continue;
+            if (_d.dot(pd) < cosMax) continue;
             if (this.clearDir && _d.dot(this.clearDir) > this.clearCos) continue;
-            // Thin out toward the edge so the field blends into the sparse grass.
-            const dist = Math.acos(Math.min(1, c)) * RADIUS;
-            const keep = 1 - THREE.MathUtils.smoothstep(dist, FIELD_R * 0.55, FIELD_R);
-            const r2 = hash(f, i, j, k * 3 + 2);
-            if (r2 > keep) continue;
             const h = terrainHeight(_d);
             if (h < SEA + 1.5 || h > 17) continue;
-            if (n >= MAX) break;
+            if (n >= MAX) continue;
+            const r2 = hash(f, i, j, k * 3 + 2);
             const sc = 0.4 + r2 * 0.7;
             _s.set(sc, sc * (0.7 + hash(f, j, i, k) * 0.9), sc);
             _q.setFromUnitVectors(_Y, _d);
@@ -111,17 +162,15 @@ export class GrassField {
             _q.multiply(_qy);
             _p.copy(_d).multiplyScalar(RADIUS + h - 0.04);
             _m.compose(_p, _q, _s);
-            this.mesh.setMatrixAt(n, _m);
+            mesh.setMatrixAt(n, _m);
             _c.setHSL(0.22 + hash(j, f, i, k) * 0.07, 0.6, 0.3 + hash(i, j, f, k) * 0.12);
-            this.mesh.setColorAt(n, _c);
+            mesh.setColorAt(n, _c);
             n++;
           }
         }
+        yield;
       }
     }
-    this.mesh.count = n;
-    this.mesh.instanceMatrix.needsUpdate = true;
-    this.mesh.instanceColor.needsUpdate = true;
-    return n;
+    mesh.count = n;
   }
 }
