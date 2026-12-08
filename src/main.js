@@ -19,6 +19,8 @@ import { Body, dominantBody } from './bodies.js';
 import { buildMoon, moonHeight, MOON_RADIUS } from './moon.js';
 import { terrainHeight } from './planet.js';
 import { Avatar } from './avatar.js';
+import { buildAtmosphere } from './atmosphere.js';
+import { ShaderPass } from 'three/addons/postprocessing/ShaderPass.js';
 import { EffectComposer } from 'three/addons/postprocessing/EffectComposer.js';
 import { RenderPass } from 'three/addons/postprocessing/RenderPass.js';
 import { UnrealBloomPass } from 'three/addons/postprocessing/UnrealBloomPass.js';
@@ -64,6 +66,29 @@ function setLayer(obj, layer) {
 const bloom = new UnrealBloomPass(new THREE.Vector2(window.innerWidth, window.innerHeight), 0.5, 0.55, 1.35);
 composer.addPass(bloom);
 composer.addPass(new OutputPass());
+// Gentle grade: a touch more saturation, cool shadows, soft vignette.
+const grade = new ShaderPass({
+  uniforms: { tDiffuse: { value: null }, uVignette: { value: 0.28 } },
+  vertexShader: /* glsl */ `
+    varying vec2 vUv;
+    void main() { vUv = uv; gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0); }
+  `,
+  fragmentShader: /* glsl */ `
+    uniform sampler2D tDiffuse;
+    uniform float uVignette;
+    varying vec2 vUv;
+    void main() {
+      vec4 c = texture2D(tDiffuse, vUv);
+      float l = dot(c.rgb, vec3(0.2126, 0.7152, 0.0722));
+      c.rgb = mix(vec3(l), c.rgb, 1.1);
+      c.rgb += vec3(-0.008, 0.0, 0.014) * (1.0 - smoothstep(0.0, 0.45, l));
+      vec2 d = vUv - 0.5;
+      c.rgb *= 1.0 - uVignette * smoothstep(0.25, 0.85, dot(d, d) * 2.2);
+      gl_FragColor = c;
+    }
+  `,
+});
+composer.addPass(grade);
 
 // --- World -----------------------------------------------------------------
 const spawnDir = findSpawn();
@@ -90,6 +115,8 @@ homeRoot.add(grassField.group);
 
 const clouds = buildClouds();
 homeRoot.add(clouds.group);
+const atmosphere = buildAtmosphere(RADIUS + 45);
+homeRoot.add(atmosphere.mesh);
 
 const sky = buildSky();
 scene.add(sky.mesh);
@@ -223,6 +250,8 @@ function updateSky(dt) {
   sky.uniforms.uCelInv.value.setFromMatrix4(tmpMat4.makeRotationFromQuaternion(celInv.copy(celestialQ).invert()));
   sky.uniforms.uNight.value = 1 - day;
   sky.uniforms.uAtm.value = atm;
+  atmosphere.uniforms.uSun.value.copy(sunDir);
+  atmosphere.uniforms.uStrength.value = body === home ? 1 - atm : 1;
 
   celestial.group.position.copy(camera.position);
   celestial.group.quaternion.copy(celestialQ);
@@ -421,6 +450,27 @@ window.addEventListener('resize', () => {
   composer.setSize(window.innerWidth, window.innerHeight);
 });
 
+// --- HUD -------------------------------------------------------------------
+const hudFuel = document.querySelector('#fuel');
+const hudFuelBar = hudFuel.querySelector('span');
+const hudFuelText = document.querySelector('#fuelText');
+const hudSpeed = document.querySelector('#speed');
+const hudBody = document.querySelector('#bodyName');
+let hudT = 0;
+function updateHud(dt) {
+  hudT += dt;
+  if (hudT < 0.1) return;
+  hudT = 0;
+  const f = player.fuel / player.fuelMax;
+  hudFuelBar.style.transform = `scaleX(${f.toFixed(3)})`;
+  hudFuel.classList.toggle('low', f < 0.2);
+  hudFuelText.textContent = `${Math.round(f * 100)}%`;
+  hudSpeed.textContent = `${player.vel.length().toFixed(player.vel.length() < 10 ? 1 : 0)} m/s`;
+  const alt = player.altitude();
+  const name = player.body === home ? 'Home' : 'Moon';
+  hudBody.textContent = player.grounded || alt < 2 ? name : `${name} · ${Math.round(alt)} m up`;
+}
+
 // --- Loop ------------------------------------------------------------------
 const clock = new THREE.Clock();
 function frame() {
@@ -438,14 +488,23 @@ function step(dt) {
   player.update(dt);
   avatar.group.position.copy(player.worldPos);
   avatar.group.quaternion.copy(player.modelQuat);
+  const radial = player.pos.clone().normalize();
   avatar.animate(dt, {
-    phase: player.bobPhase,
-    amp: player.bobAmp,
-    air: !player.grounded && !player.swimming,
+    s: Math.sqrt(Math.max(0, player.vel.lengthSq() - player.vel.dot(radial) ** 2)),
+    run: player.keys.has('ShiftLeft') || player.keys.has('ShiftRight'),
+    boost: player.thrusting && (player.keys.has('ShiftLeft') || player.keys.has('ShiftRight')),
+    grounded: player.grounded,
+    swimming: player.swimming,
+    jet: player.jet,
     thrust: player.thrusting,
+    thrustDir: player.thrustDir,
+    vr: player.vel.dot(radial),
+    landDip: player.landDip,
+    pitch: player.thirdPerson ? player.pitch : 0,
     firstPerson: !player.thirdPerson,
   });
   if (player.body === home && player.altitude() < 60) grassField.update(player.pos);
+  updateHud(dt);
   updateSky(dt);
   fire.update(dt);
   clouds.group.rotateOnAxis(axis, dt * 0.004);

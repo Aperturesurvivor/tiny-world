@@ -25,8 +25,12 @@ const JET_UP = 11;
 const JET_DOWN = 8;
 const JET_MOVE = 6;
 const JET_BOOST = 2.4;
-const JET_MAX = 36; // thrust cannot push you faster than this (m/s, against the body)
 const JET_BRAKE = 9; // X: slow down against the nearest body
+// Fuel: seconds of plain thrust. Boost burns 2.5x. Refills on the ground.
+const FUEL_MAX = 40;
+const FUEL_REFILL = 12; // per second while standing
+// In flight, looking further up or down than this turns the body with the view.
+const PITCH_FREE = 0.85;
 
 const _radial = new THREE.Vector3();
 const _right = new THREE.Vector3();
@@ -75,6 +79,10 @@ export class Player {
     this.worldUp = new THREE.Vector3(0, 1, 0);
     this.modelQuat = new THREE.Quaternion(); // world orientation of the body model (yaw only)
     this.thirdPerson = false;
+    this.facing = new THREE.Vector3(0, 0, -1); // body model heading (third person turns to the movement)
+    this.thrustDir = { f: 0, r: 0, u: 0 };
+    this.fuel = FUEL_MAX;
+    this.fuelMax = FUEL_MAX;
   }
 
   spawn(dir, faceToward) {
@@ -119,6 +127,18 @@ export class Player {
     const radial = _radial.copy(this.pos).normalize();
     const g = body.gravityAt(this.pos);
     this.alignUp(radial, dt);
+    // Flying: past PITCH_FREE the body turns with the view, so you can look
+    // (and fly) in any direction, even loop over.
+    if (this.jet) {
+      const excess = this.pitch - THREE.MathUtils.clamp(this.pitch, -PITCH_FREE, PITCH_FREE);
+      if (excess !== 0) {
+        _axis.crossVectors(this.forward, this.up).normalize(); // right
+        _qa.setFromAxisAngle(_axis, excess);
+        this.up.applyQuaternion(_qa).normalize();
+        this.forward.applyQuaternion(_qa).normalize();
+        this.pitch -= excess;
+      }
+    }
     const up = this.up;
     this.forward.addScaledVector(up, -this.forward.dot(up)).normalize();
     _right.crossVectors(this.forward, up).normalize();
@@ -148,8 +168,10 @@ export class Player {
       this.airTime = 0;
       this.jet = false;
     }
-    if (airborne && k.has('Space') && this.airTime > JET_DELAY) this.jet = true;
+    if (airborne && k.has('Space') && this.airTime > JET_DELAY && this.fuel > 0) this.jet = true;
+    if (this.grounded) this.fuel = Math.min(FUEL_MAX, this.fuel + FUEL_REFILL * dt);
     this.thrusting = false;
+    this.thrustDir.f = this.thrustDir.r = 0;
 
     let jumped = false;
     if (this.jet) {
@@ -160,16 +182,17 @@ export class Player {
       if (k.has('KeyS') || k.has('ArrowDown')) _thrust.sub(_look);
       if (k.has('KeyD') || k.has('ArrowRight')) _thrust.add(_right);
       if (k.has('KeyA') || k.has('ArrowLeft')) _thrust.sub(_right);
+      this.thrustDir.f = (k.has('KeyW') || k.has('ArrowUp') ? 1 : 0) - (k.has('KeyS') || k.has('ArrowDown') ? 1 : 0);
+      this.thrustDir.r = (k.has('KeyD') || k.has('ArrowRight') ? 1 : 0) - (k.has('KeyA') || k.has('ArrowLeft') ? 1 : 0);
       if (_thrust.lengthSq() > 0) _thrust.normalize().multiplyScalar(JET_MOVE * (running ? JET_BOOST : 1));
       if (k.has('Space')) _thrust.addScaledVector(up, JET_UP);
       if (downKey) _thrust.addScaledVector(up, -JET_DOWN);
-      // Near top speed, thrust that would go faster is dropped.
       const sp = this.vel.length();
-      if (sp > JET_MAX * 0.85) {
-        const along = _thrust.dot(this.vel) / sp;
-        if (along > 0) _thrust.addScaledVector(this.vel, (-along / sp) * THREE.MathUtils.smoothstep(sp, JET_MAX * 0.85, JET_MAX));
-      }
       if (k.has('KeyX') && sp > 0.01) _thrust.addScaledVector(this.vel, -Math.min(JET_BRAKE, sp / dt) / sp);
+      // Fuel burns with thrust; boost burns more. Empty: no thrust at all.
+      const burn = _thrust.length() / JET_UP;
+      if (this.fuel <= 0) _thrust.set(0, 0, 0);
+      else this.fuel = Math.max(0, this.fuel - burn * (running ? 1.6 : 1) * dt);
       this.thrusting = _thrust.lengthSq() > 0;
       this.vel.addScaledVector(_thrust, dt).addScaledVector(radial, -g * dt);
       this.pos.addScaledVector(this.vel, dt);
@@ -346,8 +369,11 @@ export class Player {
     const boosting = this.jet && running && this.thrusting;
     const targetFov = (running && moving && !this.swimming && this.grounded) || boosting ? 78 : 70;
     this.fov += (targetFov - this.fov) * (1 - Math.exp(-5 * dt));
-    if (Math.abs(this.camera.fov - this.fov) > 0.01) {
+    // Near plane grows with height: better depth precision when far from the ground.
+    const near = THREE.MathUtils.clamp(this.altitude() * 0.01, 0.08, 2);
+    if (Math.abs(this.camera.fov - this.fov) > 0.01 || Math.abs(this.camera.near - near) > 0.01) {
       this.camera.fov = this.fov;
+      this.camera.near = near;
       this.camera.updateProjectionMatrix();
     }
 
@@ -371,7 +397,20 @@ export class Player {
     _back.copy(this.forward).negate();
     _m.makeBasis(_right, up, _back);
     _q.setFromRotationMatrix(_m);
-    this.modelQuat.copy(this.body.quaternion).multiply(_q);
+    // Body heading: first person and flight face the view; third person on the
+    // ground turns toward where you move.
+    this.facing.addScaledVector(up, -this.facing.dot(up));
+    if (this.facing.lengthSq() < 1e-6) this.facing.copy(this.forward);
+    this.facing.normalize();
+    let want = this.forward;
+    if (this.thirdPerson && !this.jet && tangentSpeed > 0.6) {
+      want = _diff.copy(this.vel).addScaledVector(up, -this.vel.dot(up)).normalize();
+    }
+    if (this.thirdPerson && !this.jet && tangentSpeed <= 0.6) want = this.facing;
+    this.facing.lerp(want, 1 - Math.exp(-(this.thirdPerson ? 9 : 30) * dt)).normalize();
+    _diff.crossVectors(this.facing, up).normalize();
+    _m.makeBasis(_diff, up, _look.copy(this.facing).negate());
+    this.modelQuat.copy(this.body.quaternion).multiply(_qa.setFromRotationMatrix(_m));
     _qp.setFromAxisAngle(_x, this.pitch);
     _qr.setFromAxisAngle(_z, this.roll);
     this.camera.quaternion.copy(this.body.quaternion).multiply(_q).multiply(_qp).multiply(_qr);
