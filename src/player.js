@@ -13,6 +13,7 @@ const BODY_RADIUS = 0.35;
 const SENS = 0.0022;
 const STEP = 0.4; // rocks lower than this can be stepped onto
 const MAX_SLOPE = 0.74; // cos(~42 deg): steeper ground cannot be climbed
+const SLOW_FROM = 0.95; // cos(~18 deg): uphill slowdown starts here
 const SWIM_DEPTH = 1.3; // feet this far under the surface -> swimming
 const FLOAT_DEPTH = 1.38; // where the feet float when idle (eye just above water)
 
@@ -98,6 +99,17 @@ export class Player {
     let speed;
     if (this.swimming) speed = running ? SWIM_FAST : SWIM;
     else speed = (running ? RUN : WALK) * (wading ? 0.62 : 1);
+
+    // Uphill slowdown: the closer the slope is to the limit, the slower you go up it.
+    if (this.grounded && !this.swimming && moving) {
+      _down.copy(this.groundNormal).addScaledVector(up, -this.groundNormal.dot(up));
+      if (_down.lengthSq() > 1e-6) {
+        _down.normalize();
+        const uphill = Math.max(0, -_wish.dot(_down)); // 1 = straight uphill
+        const steep = THREE.MathUtils.smoothstep(1 - this.groundNormal.dot(up), 1 - SLOW_FROM, 1 - MAX_SLOPE);
+        speed *= 1 - uphill * steep * 0.8;
+      }
+    }
 
     let vr = this.vel.dot(up);
     _vt.copy(this.vel).addScaledVector(up, -vr);

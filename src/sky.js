@@ -7,7 +7,8 @@ export const PALETTE = {
   horizonDay: new THREE.Color(0.66, 0.8, 0.95),
   zenithNight: new THREE.Color(0.003, 0.005, 0.016),
   horizonNight: new THREE.Color(0.016, 0.024, 0.055),
-  dusk: new THREE.Color(1.0, 0.42, 0.16),
+  dusk: new THREE.Color(1.0, 0.24, 0.03),
+  duskHigh: new THREE.Color(0.07, 0.05, 0.16),
 };
 
 const smooth = (e0, e1, x) => {
@@ -27,6 +28,9 @@ export function buildSky() {
     uUp: { value: new THREE.Vector3(0, 1, 0) },
     uSun: { value: new THREE.Vector3(0, 1, 0) },
     uDip: { value: 0 },
+    uNight: { value: 0 },
+    uCelInv: { value: new THREE.Matrix3() },
+    uDuskHigh: { value: PALETTE.duskHigh },
     uZenithDay: { value: PALETTE.zenithDay },
     uHorizonDay: { value: PALETTE.horizonDay },
     uZenithNight: { value: PALETTE.zenithNight },
@@ -49,9 +53,25 @@ export function buildSky() {
       }
     `,
     fragmentShader: /* glsl */ `
-      uniform float uDip;
+      uniform float uDip, uNight;
+      uniform mat3 uCelInv;
+      uniform vec3 uDuskHigh;
       uniform vec3 uUp, uSun, uZenithDay, uHorizonDay, uZenithNight, uHorizonNight, uDusk;
       varying vec3 vDir;
+      float hash(vec3 p) {
+        p = fract(p * 0.3183099 + 0.1);
+        p *= 17.0;
+        return fract(p.x * p.y * p.z * (p.x + p.y + p.z));
+      }
+      float vnoise(vec3 x) {
+        vec3 i = floor(x);
+        vec3 f = fract(x);
+        f = f * f * (3.0 - 2.0 * f);
+        return mix(
+          mix(mix(hash(i), hash(i + vec3(1, 0, 0)), f.x), mix(hash(i + vec3(0, 1, 0)), hash(i + vec3(1, 1, 0)), f.x), f.y),
+          mix(mix(hash(i + vec3(0, 0, 1)), hash(i + vec3(1, 0, 1)), f.x), mix(hash(i + vec3(0, 1, 1)), hash(i + vec3(1, 1, 1)), f.x), f.y),
+          f.z);
+      }
       void main() {
         vec3 d = normalize(vDir);
         float h = dot(d, uUp) + uDip;
@@ -61,14 +81,27 @@ export function buildSky() {
         float hz = pow(1.0 - clamp(h, 0.0, 1.0), 5.0);
         vec3 zen = mix(uZenithNight, uZenithDay, day);
         vec3 hor = mix(uHorizonNight, uHorizonDay, day);
-        vec3 col = mix(zen, hor, hz);
+        // Dusk: purple high sky, wide warm band low down toward the sun.
+        zen = mix(zen, uDuskHigh, dusk * 0.6);
         float toward = max(dot(d, uSun), 0.0);
-        // Dusk glow, strongest low on the horizon toward the sun.
-        col += uDusk * dusk * hz * (0.18 + 1.3 * pow(toward, 4.0));
-        // Sun disk and halo.
-        col += vec3(1.0, 0.92, 0.75) * smoothstep(0.99965, 0.99985, toward) * 12.0;
-        col += vec3(1.0, 0.75, 0.45) * pow(toward, 64.0) * 0.6;
-        col += vec3(1.0, 0.8, 0.55) * pow(toward, 8.0) * 0.12 * day;
+        // Let the warm glow win over the blue horizon near the sun at dusk.
+        hor *= mix(1.0, 0.4, dusk * (0.35 + 0.65 * pow(toward, 2.0)));
+        vec3 col = mix(zen, hor, hz);
+        float hzWide = pow(1.0 - clamp(h, 0.0, 1.0), 2.5);
+        col += uDusk * dusk * (hz * 0.42 + hzWide * 0.9 * pow(toward, 2.0) + pow(toward, 10.0) * 0.3);
+        col += vec3(0.9, 0.3, 0.35) * dusk * hzWide * 0.05;
+        // Sun disk and halo; orange near the horizon.
+        vec3 sunCol = mix(vec3(1.0, 0.36, 0.08), vec3(1.0, 0.92, 0.78), smoothstep(-0.02, 0.45, s));
+        col += sunCol * smoothstep(0.99935, 0.9996, toward) * 14.0;
+        col += sunCol * pow(toward, 64.0) * 0.45;
+        col += sunCol * pow(toward, 8.0) * 0.14 * day;
+        // Night: faint galaxy band that turns with the stars.
+        vec3 cd = uCelInv * d;
+        float bandD = dot(cd, normalize(vec3(0.35, 0.82, -0.45)));
+        float band = exp(-bandD * bandD / 0.02);
+        float clump = vnoise(cd * 7.0) * 0.6 + vnoise(cd * 19.0) * 0.4;
+        float dust = smoothstep(0.35, 0.75, vnoise(cd * 11.0 + 3.0));
+        col += vec3(0.045, 0.05, 0.08) * band * clump * (1.0 - dust * 0.7) * uNight * smoothstep(-0.1, 0.15, h);
         // Below the horizon fades to a deeper tone (mostly hidden by terrain).
         col *= mix(0.55, 1.0, smoothstep(-0.25, 0.02, h));
         gl_FragColor = vec4(col, 1.0);

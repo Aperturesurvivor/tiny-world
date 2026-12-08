@@ -12,6 +12,11 @@ import { buildSky, buildCelestial, skyFactors, PALETTE } from './sky.js';
 import { Player } from './player.js';
 import { buildWater, waterRadius } from './water.js';
 import { mulberry32 } from './noise.js';
+import { buildClouds } from './clouds.js';
+import { EffectComposer } from 'three/addons/postprocessing/EffectComposer.js';
+import { RenderPass } from 'three/addons/postprocessing/RenderPass.js';
+import { UnrealBloomPass } from 'three/addons/postprocessing/UnrealBloomPass.js';
+import { OutputPass } from 'three/addons/postprocessing/OutputPass.js';
 
 const canvas = document.querySelector('#scene');
 const renderer = new THREE.WebGLRenderer({ canvas, antialias: true, powerPreference: 'high-performance' });
@@ -25,6 +30,13 @@ renderer.shadowMap.type = THREE.PCFSoftShadowMap;
 const scene = new THREE.Scene();
 scene.fog = new THREE.FogExp2(PALETTE.horizonDay.clone(), 0.0028);
 const camera = new THREE.PerspectiveCamera(70, window.innerWidth / window.innerHeight, 0.08, 9000);
+
+// Post: bloom only on very bright pixels (sun, fire, water glints), then tone map.
+const composer = new EffectComposer(renderer);
+composer.addPass(new RenderPass(scene, camera));
+const bloom = new UnrealBloomPass(new THREE.Vector2(window.innerWidth, window.innerHeight), 0.5, 0.55, 1.35);
+composer.addPass(bloom);
+composer.addPass(new OutputPass());
 
 // --- World -----------------------------------------------------------------
 const spawnDir = findSpawn();
@@ -45,7 +57,7 @@ scene.add(fire.group);
 colliders.push({ kind: 'tree', p: fireDir.clone().multiplyScalar(surfaceRadius(fireDir)), r: 0.6 });
 
 const clouds = buildClouds();
-scene.add(clouds);
+scene.add(clouds.group);
 
 const sky = buildSky();
 scene.add(sky.mesh);
@@ -83,7 +95,9 @@ const params = new URLSearchParams(location.search);
 if (params.has('t')) dayAngle = Number(params.get('t'));
 const celestialQ = new THREE.Quaternion();
 const sunDir = new THREE.Vector3();
-const warm = new THREE.Color(1.0, 0.58, 0.32);
+const warm = new THREE.Color(1.0, 0.46, 0.2);
+const celInv = new THREE.Quaternion();
+const tmpMat4 = new THREE.Matrix4();
 const white = new THREE.Color(1.0, 0.96, 0.9);
 const tmpColor = new THREE.Color();
 const tmpDir = new THREE.Vector3();
@@ -106,6 +120,8 @@ function updateSky(dt) {
   sky.uniforms.uUp.value.copy(up);
   sky.uniforms.uSun.value.copy(sunDir);
   sky.uniforms.uDip.value = dip;
+  sky.uniforms.uCelInv.value.setFromMatrix4(tmpMat4.makeRotationFromQuaternion(celInv.copy(celestialQ).invert()));
+  sky.uniforms.uNight.value = 1 - day;
 
   celestial.group.position.copy(camera.position);
   celestial.group.quaternion.copy(celestialQ);
@@ -116,12 +132,12 @@ function updateSky(dt) {
   // Fog follows the horizon colour.
   const fog = scene.fog.color;
   fog.copy(PALETTE.horizonNight).lerp(PALETTE.horizonDay, day);
-  fog.add(tmpColor.copy(PALETTE.dusk).multiplyScalar(dusk * 0.3));
+  fog.add(tmpColor.copy(PALETTE.dusk).multiplyScalar(dusk * 0.42));
 
   // Sun
   const sunStrength = THREE.MathUtils.smoothstep(sunUp, -0.06, 0.18);
   sun.intensity = 3.2 * sunStrength;
-  sun.color.copy(warm).lerp(white, THREE.MathUtils.smoothstep(sunUp, 0.02, 0.5));
+  sun.color.copy(warm).lerp(white, THREE.MathUtils.smoothstep(sunUp, 0.06, 0.55));
   sun.position.copy(player.pos).addScaledVector(sunDir, 150);
   sun.target.position.copy(player.pos);
   sun.castShadow = sunStrength > 0.01;
@@ -139,6 +155,13 @@ function updateSky(dt) {
   wu.uSunColor.value.copy(sun.color).multiplyScalar(sun.intensity / 3.2);
   wu.uAmbient.value.copy(hemi.color).multiplyScalar(hemi.intensity * 0.55);
   wu.uSkyColor.value.copy(fog);
+
+  // Clouds share the light.
+  const cu = clouds.uniforms;
+  cu.uSun.value.copy(sunDir);
+  cu.uSunColor.value.copy(sun.color).multiplyScalar(sunStrength);
+  cu.uAmbient.value.setRGB(0.045, 0.055, 0.1).lerp(tmpColor.setRGB(0.6, 0.67, 0.8), day);
+  cu.uDusk.value.copy(PALETTE.dusk).multiplyScalar(dusk * 0.55);
 
   // Under water: close blue haze.
   const camDir = tmpDir.copy(camera.position).normalize();
@@ -188,8 +211,9 @@ function buildCampfire(dir) {
     depthWrite: false,
     fog: false,
   });
+  flameMat.color.multiplyScalar(2.2);
   const innerMat = flameMat.clone();
-  innerMat.color.set('#ffd27a');
+  innerMat.color.set('#ffd27a').multiplyScalar(2.6);
   const outer = new THREE.Mesh(new THREE.ConeGeometry(0.26, 0.85, 8, 1, true), flameMat);
   outer.position.y = 0.5;
   const inner = new THREE.Mesh(new THREE.ConeGeometry(0.14, 0.55, 8, 1, true), innerMat);
@@ -211,7 +235,7 @@ function buildCampfire(dir) {
   const embers = new THREE.Points(
     emberGeo,
     new THREE.PointsMaterial({
-      color: '#ff9a3c',
+      color: new THREE.Color('#ff9a3c').multiplyScalar(3),
       size: 0.022,
       transparent: true,
       blending: THREE.AdditiveBlending,
@@ -248,42 +272,6 @@ function buildCampfire(dir) {
   return { group, update };
 }
 
-// --- Clouds ----------------------------------------------------------------
-function buildClouds() {
-  const group = new THREE.Group();
-  const rand = mulberry32(31);
-  const mat = new THREE.MeshStandardMaterial({
-    color: '#ffffff',
-    roughness: 1,
-    flatShading: true,
-    emissive: '#8a96a8',
-    emissiveIntensity: 0.12,
-  });
-  const puff = new THREE.IcosahedronGeometry(1, 1);
-  const Y = new THREE.Vector3(0, 1, 0);
-  for (let i = 0; i < 46; i++) {
-    const u = rand() * 2 - 1;
-    const a = rand() * Math.PI * 2;
-    const s = Math.sqrt(1 - u * u);
-    const d = new THREE.Vector3(s * Math.cos(a), u, s * Math.sin(a));
-    const cluster = new THREE.Group();
-    cluster.position.copy(d).multiplyScalar(RADIUS + 46 + rand() * 22);
-    cluster.quaternion.setFromUnitVectors(Y, d);
-    const n = 5 + Math.floor(rand() * 6);
-    const size = 3 + rand() * 4;
-    for (let k = 0; k < n; k++) {
-      const p = new THREE.Mesh(puff, mat);
-      const r = size * (0.55 + rand() * 0.6);
-      p.position.set((rand() - 0.5) * size * 2.6, (rand() - 0.3) * size * 0.4, (rand() - 0.5) * size * 1.4);
-      p.scale.set(r, r * 0.62, r);
-      p.castShadow = true;
-      cluster.add(p);
-    }
-    group.add(cluster);
-  }
-  return group;
-}
-
 // --- Input -----------------------------------------------------------------
 const intro = document.querySelector('#intro');
 intro.addEventListener('click', () => canvas.requestPointerLock?.());
@@ -314,6 +302,7 @@ window.addEventListener('resize', () => {
   camera.aspect = window.innerWidth / window.innerHeight;
   camera.updateProjectionMatrix();
   renderer.setSize(window.innerWidth, window.innerHeight);
+  composer.setSize(window.innerWidth, window.innerHeight);
 });
 
 // --- Loop ------------------------------------------------------------------
@@ -329,9 +318,9 @@ function step(dt) {
   player.update(dt);
   updateSky(dt);
   fire.update(dt);
-  clouds.rotateOnAxis(axis, dt * 0.004);
+  clouds.group.rotateOnAxis(axis, dt * 0.004);
   celestial.giant.rotation.y += dt * 0.004;
-  renderer.render(scene, camera);
+  composer.render();
 }
 frame();
 
@@ -340,6 +329,7 @@ window.__world = {
   player,
   scene,
   renderer,
+  bloom,
   step,
   setTime: (a) => (dayAngle = a),
   get time() {
