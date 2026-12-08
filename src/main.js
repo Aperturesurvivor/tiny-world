@@ -28,7 +28,7 @@ import { setTerrainOffset, refreshTerrain } from './planet.js';
 import { refreshWater } from './water.js';
 import { loadLayout, saveLayout, resetLayout } from './layout.js';
 import { Village } from './village.js';
-import { makeLocal, streetDist } from './townplan.js';
+import { makeLocal, streetDist, PLAN } from './townplan.js';
 import { ShaderPass } from 'three/addons/postprocessing/ShaderPass.js';
 import { EffectComposer } from 'three/addons/postprocessing/EffectComposer.js';
 import { RenderPass } from 'three/addons/postprocessing/RenderPass.js';
@@ -153,6 +153,8 @@ const buildings = new Buildings(grid);
 // The town plan's frame (local metres east and north of the spawn). Doors
 // face the nearest street.
 const local = makeLocal(spawnDir, east, north, RADIUS);
+// Towers in the plan get a belfry (village.js) instead of a roof.
+buildings.openTop = new Set(PLAN.landmarks.filter((l) => l.kind === 'tower').map((l) => grid.find(local.dir(l.c[0], l.c[1]))));
 buildings.doorCost = (front) => {
   const [x, y] = local.loc(front);
   return Math.min(6, streetDist(x, y)) * 0.8;

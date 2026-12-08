@@ -806,7 +806,8 @@ export class Buildings {
       const r1 = r0 + LEVEL_H;
       const roofCol = ROOF_COLORS[color % ROOF_COLORS.length];
       const pv = P(v);
-      const hasRoof = !this.has(v, L + 1);
+      // No roof where something else crowns the block (the belfry).
+      const hasRoof = !this.has(v, L + 1) && !this.openTop?.has(v);
       const floating = L > 0 && !this.has(v, L - 1);
       for (const qi of g.vertQuads[v]) {
         const q = qi >> 2, i = qi & 3;

@@ -34,7 +34,7 @@ export const PLAN = {
   // Stone water channel from the fountain down the main street.
   channel: [[14.1, -3.0], [14.5, -5.5], [15, -8], [16, -15], [18, -22], [18, -27.2]],
   landmarks: [
-    { name: 'Bell tower', c: [22, 1], kind: 'tower', size: 3.2, levels: 5 },
+    { name: 'Bell tower', c: [22, 1], kind: 'tower', size: 3.2, levels: 4 }, // + a belfry on top
     { name: 'Lookout', c: [40, -8], kind: 'lookout', size: 4 },
     { name: 'Lighthouse', c: [42, -34], kind: 'lighthouse', size: 2.6, h: 9 },
     { name: 'Lake jetty', c: [8, 17], kind: 'jetty', len: 6, ang: 100 },

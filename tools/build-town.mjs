@@ -236,14 +236,18 @@ for (const [ri, row] of PLAN.rows.entries()) {
     hi++;
   }
 }
-// The bell tower: one tall white corner.
+// The bell tower: one tall corner.
 for (const l of PLAN.landmarks) {
   if (l.kind !== 'tower') continue;
   const v = g.find(dirAt(l.c[0], l.c[1]));
   if (taken.has(v)) continue;
   taken.add(v);
-  for (let L = 0; L < l.levels; L++) blocks.push([v, L, 7]);
-  houses.push({ row: l.name, members: [{ v }], color: 7, levels: l.levels, padH: l.padH });
+  // A colour no neighbour has, so the tower stays its own building (the
+  // village puts the belfry on top of it).
+  const nb = new Set(blocks.filter(([w]) => g.neighbors[v].includes(w)).map(([, , c]) => c));
+  const color = [7, 0, 2, 5, 1, 3].find((c) => !nb.has(c));
+  for (let L = 0; L < l.levels; L++) blocks.push([v, L, color]);
+  houses.push({ row: l.name, members: [{ v }], color, levels: l.levels, padH: l.padH });
 }
 // House pads last: own corners level, the ring around half way.
 const ring = new Map();

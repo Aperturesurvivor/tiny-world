@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 import { RADIUS, SEA, terrainHeight, meshSag, meshRadius } from './planet.js';
+import { LEVEL_H } from './buildings.js';
 import { PLAN, streetSamples, distToLine, piazzaE, inPoly, streetDist } from './townplan.js';
 
 // Village life around the houses (temperate Mediterranean), laid out by the
@@ -764,6 +765,7 @@ export class Village {
     for (const lm of PLAN.landmarks) {
       if (lm.kind === 'lighthouse') this.lighthouse(L.dir(lm.c[0], lm.c[1]), lm.h);
       if (lm.kind === 'lookout') this.lookout(L.dir(lm.c[0], lm.c[1]), lm.size / 2);
+      if (lm.kind === 'tower') this.belfry(L.dir(lm.c[0], lm.c[1]));
     }
   }
 
@@ -799,6 +801,75 @@ export class Village {
     this.colliders.push({ kind: 'tree', p: q.clone().multiplyScalar(r + 0.3), r: 1.5 });
     this.spots.push([q.clone(), 2]);
     this.markMask(q, 1.8);
+  }
+
+  // Belfry on the bell tower: a cornice, four piers with round arches, a low
+  // balustrade, a bronze bell on a beam, and a tiled pyramid roof with a
+  // weathervane. Sits on the tower's top floor (which has no roof).
+  belfry(q0) {
+    const g = this.grid;
+    const v = g.find(q0);
+    let top = -1;
+    for (let L = 0; L < 30; L++) if (this.buildings.has(v, L)) top = L;
+    if (top < 0) return;
+    const D = this.buildings.floorOf(v, top);
+    if (D === undefined) return;
+    const q = g.point(v, new THREE.Vector3());
+    const r0 = D + (top + 1) * LEVEL_H;
+    const L = this.local;
+    const [cx, cy] = L.loc(q);
+    const e1 = L.dir(cx + 1, cy).sub(q).normalize();
+    const e2 = q.clone().cross(e1).normalize();
+    const P = (x, z) => q.clone().addScaledVector(e1, x / RADIUS).addScaledVector(e2, z / RADIUS).normalize();
+    const stone = C('#e6dcc6'), stoneB = C('#cbbd9f'), tile = C('#c8582e');
+    const H = 2.5; // arch stage height
+    const S = 1.55; // half width
+    // Floor and cornice.
+    this.flat.add(G.box, frameAt(q, e1, r0 - 0.25, S * 2 + 0.6, 0.3, S * 2 + 0.6), stone);
+    this.flat.add(G.box, frameAt(q, e1, r0 + 0.05, S * 2 + 0.2, 0.12, S * 2 + 0.2), stoneB);
+    // Corner piers.
+    for (const [x, z] of [[-1, -1], [1, -1], [1, 1], [-1, 1]]) {
+      this.flat.add(G.box, frameAt(P(x * (S - 0.25), z * (S - 0.25)), e1, r0, 0.5, H + 0.5, 0.5), stone);
+    }
+    // Each side: a round arch, a lintel band and a low balustrade.
+    const arch = new THREE.TorusGeometry(S - 0.5, 0.13, 6, 14, Math.PI);
+    const sides = [
+      [P(0, -S + 0.25), e1],
+      [P(0, S - 0.25), e1],
+      [P(-S + 0.25, 0), e2],
+      [P(S - 0.25, 0), e2],
+    ];
+    for (const [c, along] of sides) {
+      // Torus lies in its own XY plane: x along the side, y up.
+      this.flat.add(arch, frameAt(c, along, r0 + H - (S - 0.5) - 0.12, 1, 1, 0.9), stoneB);
+      this.flat.add(G.box, frameAt(c, along, r0 + H - 0.12, S * 2, 0.62, 0.42), stone);
+      this.flat.add(G.box, frameAt(c, along, r0 + 0.15, S * 2 - 0.7, 0.55, 0.16), stoneB);
+      this.flat.add(G.box, frameAt(c, along, r0 + 0.68, S * 2 - 0.6, 0.08, 0.26), stone);
+    }
+    // Ceiling, then the roof.
+    this.flat.add(G.box, frameAt(q, e1, r0 + H + 0.4, S * 2 + 0.5, 0.22, S * 2 + 0.5), stoneB);
+    const roof = new THREE.ConeGeometry(1, 1, 4).rotateY(Math.PI / 4).translate(0, 0.5, 0);
+    this.flat.add(roof, frameAt(q, e1, r0 + H + 0.6, (S + 0.35) * Math.SQRT2, 1.7, (S + 0.35) * Math.SQRT2), tile);
+    this.smooth.add(G.ball, frameAt(q, e1, r0 + H + 2.35, 0.14, 0.14, 0.14), C('#b08a3e'));
+    this.flat.add(G.cyl5, frameAt(q, e1, r0 + H + 2.4, 0.025, 1.0, 0.025), COL.iron);
+    this.flat.add(G.box, frameAt(q, e1, r0 + H + 3.05, 0.55, 0.03, 0.03), COL.iron);
+    this.flat.add(G.box, frameAt(q, e1, r0 + H + 2.85, 0.03, 0.03, 0.4), COL.iron);
+    // Beam and bell (the bell swings now and then, see update()).
+    const beamR = r0 + H - 0.55;
+    this.flat.add(G.box, frameAt(q, e2, beamR, S * 2 - 0.4, 0.16, 0.16), COL.woodDark);
+    const prof = [[0, -0.95], [0.55, -0.95], [0.52, -0.85], [0.4, -0.6], [0.3, -0.25], [0.26, -0.08], [0.12, 0], [0, 0]].map(([x, y]) => new THREE.Vector2(x, y));
+    const bellGeo = new THREE.LatheGeometry(prof, 14);
+    bellGeo.computeVertexNormals();
+    const bell = new THREE.Mesh(bellGeo, new THREE.MeshStandardMaterial({ color: '#b5843a', metalness: 0.55, roughness: 0.35, side: THREE.DoubleSide }));
+    bell.castShadow = true;
+    // Pivot at the beam; swing about the beam's axis (e2).
+    const pivot = new THREE.Group();
+    pivot.matrixAutoUpdate = false;
+    pivot.matrix.copy(frameAt(q, e2, beamR - 0.05, 1, 1, 1));
+    pivot.add(bell);
+    this.group.add(pivot);
+    this.bell = bell;
+    this.colliders.push({ kind: 'tree', p: q.clone().multiplyScalar(r0), r: S });
   }
 
   // A round paved terrace with a low wall, a bench and a telescope.
@@ -1233,6 +1304,12 @@ export class Village {
 
   update(dt, windDir) {
     this.time += dt;
+    // The bell rings for a few seconds every minute.
+    if (this.bell) {
+      const ph = this.time % 60;
+      const amp = ph < 7 ? Math.sin((ph / 7) * Math.PI) * 0.6 : 0;
+      this.bell.rotation.z = Math.sin(this.time * 3.2) * amp;
+    }
     this.mats.flow.map.offset.y = (this.time * 1.4) % 1;
     const t = this.time;
     const m = new THREE.Matrix4();
