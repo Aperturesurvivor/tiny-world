@@ -716,6 +716,7 @@ function step(dt) {
   const day = updateSky(dt);
   if (!editor.active) interiors.update(dt, { player, home, buildings, day });
   fire.update(dt);
+  village.playerPos = player.body === home ? player.pos : null;
   village.update(dt, east);
   clouds.group.rotateOnAxis(axis, dt * 0.004);
   composer.render();

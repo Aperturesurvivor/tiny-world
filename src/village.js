@@ -3,6 +3,7 @@ import { mergeGeometries, mergeVertices } from 'three/addons/utils/BufferGeometr
 import { RADIUS, SEA, terrainHeight, meshSag, meshRadius } from './planet.js';
 import { LEVEL_H } from './buildings.js';
 import { Fisher } from './fisher.js';
+import { Seabirds } from './seabirds.js';
 import { texturize, faceUV, SURF } from './textures.js';
 import { PLAN, streetSamples, distToLine, piazzaE, inPoly, streetDist } from './townplan.js';
 
@@ -339,6 +340,10 @@ export class Village {
       c.geometry?.dispose();
     }
     this.colliders.length = 0;
+    // Seabirds are made once; their spots are set again below.
+    if (!this.seabirds) this.seabirds = new Seabirds();
+    this.seabirds.clear();
+    this.group.add(this.seabirds.group);
     this.mask = new Map();
     this.spots = [];
     this.occ = this.buildings.occupiedCorners();
@@ -999,6 +1004,9 @@ export class Village {
       this.group.add(this.fisher.group);
       this.colliders.push({ kind: 'tree', p: fq.clone().multiplyScalar(fr), r: 0.45 });
       this.spots.push([fq.clone(), 0.8]);
+      // A seabird on the middle of the pier.
+      const sq = start.clone().addScaledVector(n, (j.len * 0.45) / RADIUS).normalize();
+      this.seabirds.add(sq, n, Math.max(deck, groundR(sq) + 0.05) + 0.08, 0.45, j.len * 0.25, 0.31);
     }
   }
 
@@ -1023,6 +1031,12 @@ export class Village {
         this.smooth.add(G.ball, frameAt(b, tg, br + 0.47, 0.16, 0.1, 0.16), COL.iron);
         this.colliders.push({ kind: 'tree', p: b.clone().multiplyScalar(br), r: 0.2 });
       }
+    }
+    // Two seabirds on the quay wall.
+    for (const [f, seed] of [[0.3, 0.62], [0.72, 0.17]]) {
+      const i = Math.floor(edge.length * f);
+      const tg = edge[Math.min(edge.length - 1, i + 1)].clone().sub(edge[Math.max(0, i - 1)]);
+      this.seabirds.add(edge[i], tg, top + 0.11, 0.12, 1.4, seed);
     }
     // Crates and nets on the quay, by the pier.
     for (let k = 0; k < 4; k++) {
@@ -1594,6 +1608,7 @@ export class Village {
   update(dt, windDir) {
     this.time += dt;
     this.fisher?.update(dt);
+    this.seabirds?.update(dt, this.playerPos);
     // The bell rings for a few seconds every minute.
     if (this.bell) {
       const ph = this.time % 60;
