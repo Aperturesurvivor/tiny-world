@@ -96,7 +96,8 @@ const G = {
 
 // One worn sett, about 1 × 1 across and 1 high (scaled per stone): rounded
 // corners, sides that lean in a little, a domed top with small dents.
-function settGeometry(seed) {
+function settGeometry(seed, o = {}) {
+  const { round = 0.45, dome = 0.1, bump = 0.05, wob = 0.06, lean = 0.12 } = o;
   const g = new THREE.BoxGeometry(1, 1, 1, 5, 2, 5).translate(0, 0.5, 0);
   g.deleteAttribute('normal');
   g.deleteAttribute('uv');
@@ -111,20 +112,20 @@ function settGeometry(seed) {
     const m = Math.max(Math.abs(v.x), Math.abs(v.z));
     const r = Math.hypot(v.x, v.z);
     if (r > 1e-6) {
-      const k = 1 + (m / r - 1) * 0.45;
+      const k = 1 + (m / r - 1) * round;
       v.x *= k;
       v.z *= k;
     }
     // Uneven outline.
     const ang = Math.atan2(v.z, v.x);
-    const wob = 1 + 0.06 * Math.sin(ang * 2 + ph[0]) + 0.04 * Math.sin(ang * 3 + ph[1]);
-    const lean = 1.12 - 0.12 * t;
-    v.x *= wob * lean;
-    v.z *= wob * lean;
+    const wb = 1 + wob * Math.sin(ang * 2 + ph[0]) + wob * 0.7 * Math.sin(ang * 3 + ph[1]);
+    const ln = 1 + lean - lean * t;
+    v.x *= wb * ln;
+    v.z *= wb * ln;
     // Domed, worn top.
     if (t > 0.99) {
       const d = (v.x * v.x + v.z * v.z) * 4;
-      v.y = 1 - d * 0.1 + 0.05 * Math.sin(v.x * 7 + ph[2]) * Math.sin(v.z * 6 + ph[0]);
+      v.y = 1 - d * dome + bump * Math.sin(v.x * 7 + ph[2]) * Math.sin(v.z * 6 + ph[0]);
     }
     p.setXYZ(i, v.x, v.y, v.z);
   }
@@ -523,7 +524,7 @@ export class Village {
           while (o < hwR - 0.2) {
             const wdt = 0.42 + hash(ri, i, j + 13) * 0.22;
             const q = d.clone().addScaledVector(side, (o + wdt / 2) / RADIUS).normalize();
-            const t2 = tang.clone().applyAxisAngle(d, (hash(ri, i, j + 40) - 0.5) * 0.35);
+            const t2 = tang.clone().applyAxisAngle(d, (hash(ri, i, j + 40) - 0.5) * 0.1);
             this.addCobble(q, t2, ri * 977 + i * 31 + j, 0.66 + hash(ri, i, j + 60) * 0.06, wdt - 0.05, true);
             o += wdt;
             j++;
@@ -539,6 +540,59 @@ export class Village {
         }
       }
       flush();
+    }
+    this.fillLaneEnds();
+  }
+
+  // Rows of lane flagstones leave bare ground where a lane widens toward
+  // the walls or meets another street: lay more flagstones there, lined up
+  // with the nearest lane, wherever the paving has no stone yet.
+  fillLaneEnds() {
+    const L = this.local;
+    const CELL = 0.5;
+    const grid = new Map();
+    const put = (x, y) => {
+      const k = Math.floor(x / CELL) + ',' + Math.floor(y / CELL);
+      if (!grid.has(k)) grid.set(k, []);
+      grid.get(k).push([x, y]);
+    };
+    for (const c of this.cobbles) put(...L.loc(c[0]));
+    const near = (x, y, r) => {
+      const cx = Math.floor(x / CELL), cy = Math.floor(y / CELL);
+      for (let i = -1; i <= 1; i++)
+        for (let j = -1; j <= 1; j++)
+          for (const [px, py] of grid.get(cx + i + ',' + (cy + j)) || []) if (Math.hypot(px - x, py - y) < r) return true;
+      return false;
+    };
+    const lanes = PLAN.streets.filter((st) => st.kind === 'lane');
+    let seed = 90000;
+    for (const st of lanes) {
+      let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;
+      for (const [x, y] of st.pts) {
+        x0 = Math.min(x0, x - 4); y0 = Math.min(y0, y - 4);
+        x1 = Math.max(x1, x + 4); y1 = Math.max(y1, y + 4);
+      }
+      for (let x = x0; x <= x1; x += 0.3)
+        for (let y = y0; y <= y1; y += 0.3) {
+          const near0 = distToLine(x, y, st.pts);
+          if (near0.d > st.w / 2 + 3.2 || piazzaE(x, y) < 1.05) continue;
+          // Only where this lane is the closest street.
+          let closest = true;
+          for (const o of PLAN.streets) if (o !== st && o.kind !== 'track' && distToLine(x, y, o.pts).d - o.w / 2 < near0.d - st.w / 2 - 0.3) closest = false;
+          if (!closest || near(x, y, 0.5)) continue;
+          const q = L.dir(x, y);
+          if (!(near0.d <= st.w / 2 || this.onPath(q, -0.3)) || this.inBuilding(q, 0.25)) continue;
+          let wet = false;
+          for (const n of this.channelPts || []) if (n.distanceTo(q) * RADIUS < 0.6) wet = true;
+          if (wet) continue;
+          // Line up with the lane: along the direction to the nearest point.
+          const ax = x - near0.px, ay = y - near0.py;
+          const al = Math.hypot(ax, ay);
+          const tx = al > 0.05 ? -ay / al : 1, ty = al > 0.05 ? ax / al : 0;
+          const tang = L.dir(x + tx, y + ty).sub(q).normalize();
+          this.addCobble(q, tang, seed++, 0.62, 0.48, true);
+          put(x, y);
+        }
     }
   }
 
@@ -558,9 +612,13 @@ export class Village {
     // few shapes so neighbours differ.
     const list = this.cobbles;
     const VAR = 4;
-    const geos = Array.from({ length: VAR }, (_, i) => settGeometry(i));
+    // Setts (small) and flagstones (big: flatter, squarer, chamfered edge).
+    const geos = [
+      ...Array.from({ length: VAR }, (_, i) => settGeometry(i)),
+      ...Array.from({ length: VAR }, (_, i) => settGeometry(i + 7, { round: 0.12, dome: 0.03, bump: 0.025, wob: 0.035, lean: 0.06 })),
+    ];
     const meshes = geos.map((g) => new THREE.InstancedMesh(g, this.mats.cobble, Math.max(1, list.length)));
-    const counts = new Array(VAR).fill(0);
+    const counts = new Array(geos.length).fill(0);
     const tone = [C('#d3c6aa'), C('#c2b393'), C('#ddd2bb'), C('#b5a78a'), C('#cbbfa3'), C('#a99b80')];
     const m = new THREE.Matrix4();
     for (const [j, [q, hint0, s, a, b]] of list.entries()) {
@@ -573,10 +631,14 @@ export class Village {
       const gA = (groundR(_p1.copy(q).addScaledVector(hint, ha).normalize()) - groundR(_p2.copy(q).addScaledVector(hint, -ha).normalize())) / Math.max(a, 0.1);
       const gB = (groundR(_p1.copy(q).addScaledVector(_sd, hb).normalize()) - groundR(_p2.copy(q).addScaledVector(_sd, -hb).normalize())) / Math.max(b, 0.1);
       _n.copy(q).addScaledVector(hint, -gA).addScaledVector(_sd, -gB).normalize();
-      const r = groundR(q) - 0.012;
+      // The street surface bridges small dips in the ground (it joins
+      // samples 0.35 m apart), so sit on the highest ground close by.
+      let gmax = groundR(q);
+      for (const [u, w] of [[ha, 0], [-ha, 0], [0, hb], [0, -hb]]) gmax = Math.max(gmax, groundR(_p1.copy(q).addScaledVector(hint, u).addScaledVector(_sd, w).normalize()));
+      const r = Math.min(gmax, groundR(q) + 0.08) - 0.012;
       frameAt(_n, hint, r, a * k, 0.06 + hash(s, 5) * 0.02, b * k, m);
       m.setPosition(q.x * r, q.y * r, q.z * r);
-      const vi = Math.floor(hash(s, 7) * VAR) % VAR;
+      const vi = (Math.floor(hash(s, 7) * VAR) % VAR) + (a > 0.5 ? VAR : 0);
       const cm = meshes[vi];
       cm.setMatrixAt(counts[vi], m);
       cm.setColorAt(counts[vi], tone[Math.floor(hash(s, 6) * tone.length)]);
@@ -692,11 +754,13 @@ export class Village {
       side.crossVectors(line[Math.min(line.length - 1, i + 1)].clone().sub(line[Math.max(0, i - 1)]), d).normalize();
       const gr = groundR(d);
       const p = (o, h) => d.clone().addScaledVector(side, o / RADIUS).normalize().multiplyScalar(gr + h);
-      rows.push({ wl: p(-0.11, 0.05), wr: p(0.11, 0.05), v });
+      rows.push({ wl: p(-0.12, 0.075), wr: p(0.12, 0.075), v });
+      // Stone bed under the water.
+      this.flat.add(G.box, frameAt(d, side.clone().cross(d), gr - 0.04, 0.37, 0.1, 0.24), COL.stoneB);
       // Curb stones on both sides.
       for (const sgn of [-1, 1]) {
         const q = d.clone().addScaledVector(side, (sgn * 0.17) / RADIUS).normalize();
-        this.flat.add(G.box, frameAt(q, side.clone().cross(d), groundR(q) - 0.05, 0.12, 0.17, 0.36), hash(i, sgn + 2, 5) < 0.5 ? COL.stone : COL.stoneB);
+        this.flat.add(G.box, frameAt(q, side.clone().cross(d), groundR(q) - 0.05, 0.37, 0.16 + hash(i, sgn + 2, 6) * 0.02, 0.12), hash(i, sgn + 2, 5) < 0.5 ? COL.stone : COL.stoneB);
       }
       if (i + 1 < line.length) v += line[i].distanceTo(line[i + 1]) * RADIUS * 0.8;
     }
