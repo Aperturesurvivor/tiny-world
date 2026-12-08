@@ -4,7 +4,7 @@ import { mulberry32 } from './noise.js';
 // Shared palette so the sky shader and the CPU-side fog agree.
 export const PALETTE = {
   zenithDay: new THREE.Color(0.16, 0.38, 0.82),
-  horizonDay: new THREE.Color(0.66, 0.8, 0.95),
+  horizonDay: new THREE.Color(0.6, 0.76, 0.94),
   zenithNight: new THREE.Color(0.003, 0.005, 0.016),
   horizonNight: new THREE.Color(0.016, 0.024, 0.055),
   dusk: new THREE.Color(1.0, 0.24, 0.03),

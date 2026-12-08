@@ -131,9 +131,20 @@ export function buildWater() {
         float camDist = length(cameraPosition - vWorld);
         float detail = 1.0 - smoothstep(90.0, 220.0, camDist);
 
-        vec3 shallow = vec3(0.04, 0.58, 0.66);
-        vec3 deep = vec3(0.01, 0.13, 0.46);
-        vec3 col = mix(shallow, deep, smoothstep(0.2, 6.0, depth));
+        // Small ripples: bend the normal by a drifting noise gradient, so light
+        // and reflections vary across the water (faded with distance).
+        vec3 rq = vWorld * 1.1 + vec3(uTime * 0.35, -uTime * 0.2, uTime * 0.27);
+        float r0 = vnoise(rq);
+        vec3 rg = vec3(vnoise(rq + vec3(0.15, 0.0, 0.0)), vnoise(rq + vec3(0.0, 0.15, 0.0)), vnoise(rq + vec3(0.0, 0.0, 0.15))) - r0;
+        rg = rg / 0.15;
+        rg -= n * dot(rg, n);
+        n = normalize(n - rg * 0.12 * detail * smoothstep(0.2, 1.5, depth));
+
+        vec3 shallow = vec3(0.1, 0.56, 0.6);
+        vec3 mid = vec3(0.03, 0.36, 0.55);
+        vec3 deep = vec3(0.01, 0.13, 0.42);
+        vec3 col = mix(shallow, mid, smoothstep(0.3, 2.5, depth));
+        col = mix(col, deep, smoothstep(2.5, 8.0, depth));
 
         // Open-water swirl lines: thin contours of slow drifting noise.
         vec3 q = vWorld * 0.12;
@@ -149,6 +160,8 @@ export function buildWater() {
         float bandW = fwidth(depth * 0.42) * 1.5 + 0.02;
         float shore = smoothstep(0.86 - bandW, 0.86, band) * (1.0 - smoothstep(0.86, 0.86 + bandW, band));
         shore *= (1.0 - smoothstep(0.3, 3.4, depth)) * detail;
+        // Break the bands into pieces, so they read as foam, not outlines.
+        shore *= smoothstep(0.35, 0.65, vnoise(vWorld * 0.35 + vec3(0.0, uTime * 0.15, 0.0))) * 0.75;
         float rimN = mix(0.5, vnoise(vWorld * 0.8 + vec3(uTime * 0.3)), detail);
         float rimAA = fwidth(depth) * 1.5;
         float rim = 1.0 - smoothstep(0.18 + rimN * 0.22, 0.3 + rimN * 0.25 + rimAA, depth);
@@ -161,8 +174,8 @@ export function buildWater() {
         vec3 H = normalize(uSun + V);
         float spec = pow(max(dot(n, H), 0.0), 220.0);
         spec = smoothstep(0.25, 0.4, spec) * 1.6;
-        float fres = pow(1.0 - max(dot(n, V), 0.0), 4.0);
-        lit = mix(lit, uSkyColor, fres * 0.18);
+        float fres = pow(1.0 - max(dot(n, V), 0.0), 3.0);
+        lit = mix(lit, uSkyColor * (0.6 + 0.4 * ndl), fres * 0.5);
         lit += uSunColor * spec;
 
         vec3 foamCol = vec3(0.96, 0.98, 1.0) * min(uAmbient * 1.2 + uSunColor * 0.7, vec3(1.05));

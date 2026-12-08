@@ -13,8 +13,10 @@ export function buildClouds(seed = 31) {
   const p = new THREE.Vector3();
   const s = new THREE.Vector3();
   const local = new THREE.Vector3();
+  const floors = [];
+  const sizes = [];
 
-  for (let i = 0; i < 64; i++) {
+  for (let i = 0; i < 100; i++) {
     const u = rand() * 2 - 1;
     const a = rand() * Math.PI * 2;
     const sq = Math.sqrt(1 - u * u);
@@ -23,19 +25,27 @@ export function buildClouds(seed = 31) {
     const qc = new THREE.Quaternion().setFromUnitVectors(Y, d);
     qc.multiply(new THREE.Quaternion().setFromAxisAngle(Y, rand() * Math.PI * 2));
     const size = 3.5 + rand() * 4.5;
-    const length = size * (1.6 + rand() * 1.6);
-    const n = 8 + Math.floor(rand() * 8);
+    const length = size * (2.4 + rand() * 2.4);
+    const width = size * (1.2 + rand() * 1.0);
+    const n = 14 + Math.floor(rand() * 12);
     for (let k = 0; k < n; k++) {
-      const t = (k / (n - 1)) * 2 - 1; // along the cloud
-      const centre = 1 - Math.abs(t);
-      const r = size * (0.45 + centre * 0.55) * (0.8 + rand() * 0.4);
-      local.set(t * length * 0.5, r * 0.25 + centre * size * 0.35 * rand(), (rand() - 0.5) * size * 0.9);
+      // Spread over an oval footprint; big puffs in the middle, small ones
+      // at the edges, so the top is a lumpy dome and the base is flat.
+      const ang = rand() * Math.PI * 2;
+      const rr = Math.sqrt(rand());
+      const fx = Math.cos(ang) * rr;
+      const fz = Math.sin(ang) * rr;
+      const centre = 1 - rr;
+      const r = size * (0.35 + centre * 0.65) * (0.75 + rand() * 0.45);
+      local.set(fx * length * 0.5, r * 0.35 + centre * size * 0.45 * rand(), fz * width * 0.5);
       // A flat base: puffs sit on a common floor.
       p.copy(local).applyQuaternion(qc).addScaledVector(d, alt);
-      s.set(r, r * (0.75 + rand() * 0.2), r * (0.85 + rand() * 0.3));
+      s.set(r * (1.1 + rand() * 0.3), r * (0.6 + rand() * 0.2), r * (0.9 + rand() * 0.3));
       q.copy(qc);
       m.compose(p, q, s);
       matrices.push(m.clone());
+      floors.push(alt);
+      sizes.push(size);
     }
   }
 
@@ -52,8 +62,11 @@ export function buildClouds(seed = 31) {
     uniforms,
     fog: true,
     vertexShader: /* glsl */ `
+      attribute float aFloor;
+      attribute float aSize;
       varying vec3 vNormal;
       varying vec3 vWorld;
+      varying float vBase;
       #include <fog_pars_vertex>
       void main() {
         mat4 m = modelMatrix;
@@ -62,6 +75,8 @@ export function buildClouds(seed = 31) {
         #endif
         vec4 wp = m * vec4(position, 1.0);
         vWorld = wp.xyz;
+        // Height above the whole cloud's flat floor, in cloud sizes.
+        vBase = (length(wp.xyz) - aFloor) / aSize;
         vNormal = normalize(mat3(m) * normal);
         vec4 mvPosition = viewMatrix * wp;
         gl_Position = projectionMatrix * mvPosition;
@@ -72,6 +87,7 @@ export function buildClouds(seed = 31) {
       uniform vec3 uSun, uSunColor, uAmbient, uDusk;
       varying vec3 vNormal;
       varying vec3 vWorld;
+      varying float vBase;
       #include <fog_pars_fragment>
       void main() {
         vec3 n = normalize(vNormal);
@@ -79,9 +95,12 @@ export function buildClouds(seed = 31) {
         vec3 up = normalize(vWorld);
         float ndl = dot(n, uSun);
         float wrap = smoothstep(-0.45, 0.8, ndl);
-        // Cooler, darker undersides.
+        // Cooler, darker undersides: mostly from the whole cloud's flat base,
+        // a little from each puff, so a cloud reads as one shape.
         float under = smoothstep(-0.6, 0.4, dot(n, up));
-        vec3 col = uAmbient * mix(0.72, 1.0, under) + uSunColor * wrap * 0.95;
+        float base = smoothstep(-0.1, 1.0, vBase);
+        float lift = mix(under, base, 0.7);
+        vec3 col = uAmbient * mix(0.6, 1.0, lift) + uSunColor * wrap * mix(0.7, 1.0, base) * 0.95;
         // Silver lining when looking toward the sun.
         float rim = pow(1.0 - abs(dot(n, V)), 3.0);
         float back = pow(max(dot(-V, uSun), 0.0), 6.0);
@@ -100,6 +119,8 @@ export function buildClouds(seed = 31) {
 
   const mesh = new THREE.InstancedMesh(new THREE.SphereGeometry(1, 20, 14), mat, matrices.length);
   matrices.forEach((mx, i) => mesh.setMatrixAt(i, mx));
+  mesh.geometry.setAttribute('aFloor', new THREE.InstancedBufferAttribute(new Float32Array(floors), 1));
+  mesh.geometry.setAttribute('aSize', new THREE.InstancedBufferAttribute(new Float32Array(sizes), 1));
   mesh.castShadow = true;
   mesh.frustumCulled = false;
   const group = new THREE.Group();

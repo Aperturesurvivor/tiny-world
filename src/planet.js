@@ -48,6 +48,8 @@ export function surfaceNormal(d, out = new THREE.Vector3()) {
 
 const SAND = new THREE.Color('#d8c592');
 const WET_SAND = new THREE.Color('#9c8a62');
+const SAND_DARK = new THREE.Color('#c4ad78');
+const SAND_LIGHT = new THREE.Color('#e9dcb2');
 const GRASS_A = new THREE.Color('#5d8a3a');
 const GRASS_B = new THREE.Color('#8aa64a');
 const MEADOW = new THREE.Color('#b2b35a');
@@ -90,7 +92,11 @@ export function buildTerrain() {
     if (h < SEA - 0.3) {
       col.copy(WET_SAND).lerp(ROCK_DARK, THREE.MathUtils.clamp(-h / 10, 0, 1));
     } else if (h < SEA + 1.1) {
-      col.copy(SAND);
+      // Dry sand with soft light/dark drifts; darker and wetter at the water line.
+      const drift = fbm(v.x * 34, v.y * 34, v.z * 34, 2, 57) * 0.5 + 0.5;
+      col.copy(SAND).lerp(SAND_DARK, THREE.MathUtils.smoothstep(drift, 0.4, 0.75) * 0.7);
+      col.lerp(SAND_LIGHT, THREE.MathUtils.smoothstep(grain, 0.55, 0.85) * 0.55);
+      col.lerp(WET_SAND, (1 - THREE.MathUtils.smoothstep(h, SEA - 0.3, SEA + 0.45)) * 0.75);
     } else {
       col.copy(GRASS_A).lerp(GRASS_B, patch);
       col.lerp(MEADOW, THREE.MathUtils.smoothstep(patch, 0.68, 0.9) * 0.7);
@@ -172,20 +178,20 @@ export function buildScatter(seed = 7, clearDir = null, clearMeters = 7) {
   let placed = 0;
   // Trees: pines up high and in dense forest, round leafy trees in the low
   // meadows (some in autumn colours), bushes along forest edges.
-  const trunkMat = new THREE.MeshStandardMaterial({ color: '#5b4130', roughness: 1 });
+  const trunkMat = new THREE.MeshStandardMaterial({ color: '#5a4a3d', roughness: 1 });
   const pineCount = 1300;
   const roundCount = 700;
   const pineTrunks = new THREE.InstancedMesh(
     new THREE.CylinderGeometry(0.16, 0.26, 2.2, 6).translate(0, 1.1, 0), trunkMat, pineCount);
   const pineCrowns = new THREE.InstancedMesh(
     mergeCones(),
-    addWind(new THREE.MeshStandardMaterial({ color: '#ffffff', roughness: 0.9, flatShading: true }), { amp: 0.09, height: 5 }),
+    addWind(new THREE.MeshStandardMaterial({ color: '#ffffff', vertexColors: true, roughness: 0.9, flatShading: true }), { amp: 0.09, height: 5 }),
     pineCount);
   const roundTrunks = new THREE.InstancedMesh(
     new THREE.CylinderGeometry(0.13, 0.22, 2.6, 6).translate(0, 1.3, 0), trunkMat, roundCount);
   const roundCrowns = new THREE.InstancedMesh(
-    blobGeometry([[0, 3.3, 0, 1.35], [0.75, 2.9, 0.3, 0.95], [-0.7, 3.0, -0.35, 1.0], [0.1, 4.05, -0.1, 0.9]], 5),
-    addWind(new THREE.MeshStandardMaterial({ color: '#ffffff', roughness: 0.9, flatShading: true }), { amp: 0.1, height: 4.5 }),
+    blobGeometry([[0, 3.3, 0, 1.35], [0.75, 2.9, 0.3, 0.95], [-0.7, 3.0, -0.35, 1.0], [0.1, 4.05, -0.1, 0.9]], 5, true),
+    addWind(new THREE.MeshStandardMaterial({ color: '#ffffff', vertexColors: true, roughness: 0.9, flatShading: true }), { amp: 0.1, height: 4.5 }),
     roundCount);
   const crownColor = new THREE.Color();
   let pines = 0;
@@ -209,14 +215,14 @@ export function buildScatter(seed = 7, clearDir = null, clearMeters = 7) {
       roundTrunks.setMatrixAt(rounds, m);
       roundCrowns.setMatrixAt(rounds, m);
       if (rand() < 0.14) crownColor.setHSL(0.07 + rand() * 0.06, 0.65, 0.42 + rand() * 0.08);
-      else crownColor.setHSL(0.22 + rand() * 0.07, 0.45 + rand() * 0.15, 0.28 + rand() * 0.08);
+      else crownColor.setHSL(0.22 + rand() * 0.07, 0.45 + rand() * 0.15, 0.33 + rand() * 0.09);
       roundCrowns.setColorAt(rounds, crownColor);
       rounds++;
     } else {
       if (pines >= pineCount) continue;
       pineTrunks.setMatrixAt(pines, m);
       pineCrowns.setMatrixAt(pines, m);
-      crownColor.setHSL(0.27 + rand() * 0.07, 0.45 + rand() * 0.15, 0.2 + rand() * 0.08);
+      crownColor.setHSL(0.27 + rand() * 0.07, 0.42 + rand() * 0.15, 0.25 + rand() * 0.08);
       pineCrowns.setColorAt(pines, crownColor);
       pines++;
     }
@@ -382,7 +388,7 @@ export function buildScatter(seed = 7, clearDir = null, clearMeters = 7) {
   return { group, colliders };
 }
 
-function blobGeometry(blobs, seed) {
+function blobGeometry(blobs, seed, shade = false) {
   const rand = mulberry32(seed);
   const parts = blobs.map(([x, y, z, r]) => {
     const g = new THREE.IcosahedronGeometry(r, 1);
@@ -409,16 +415,52 @@ function blobGeometry(blobs, seed) {
     }
     p.setXYZ(i, v.x * k, v.y * (0.95 + (k - 0.9) * 0.5), v.z * k);
   }
+  if (shade) {
+    // Darker low down and toward the middle (inside the crown), lighter on top.
+    merged.computeBoundingBox();
+    const bb = merged.boundingBox;
+    const cx = (bb.min.x + bb.max.x) / 2;
+    const cz = (bb.min.z + bb.max.z) / 2;
+    const rMax = Math.max(bb.max.x - cx, bb.max.z - cz);
+    const shaded = shadeGeometry(merged, (x, y, z) => {
+      const up = THREE.MathUtils.smoothstep(y, bb.min.y, bb.max.y);
+      const out = Math.min(1, Math.hypot(x - cx, z - cz) / rMax);
+      return 0.5 + 0.38 * Math.pow(up, 0.8) + 0.12 * out;
+    });
+    merged.setAttribute('color', shaded.attributes.color);
+  }
   merged.computeVertexNormals();
   return merged;
 }
 
+// Baked light: a grey vertex colour per vertex (multiplied with the
+// instance colour), so crowns are darker inside and underneath.
+function shadeGeometry(geo, f) {
+  const g = geo.index ? geo.toNonIndexed() : geo;
+  const p = g.attributes.position;
+  const c = new Float32Array(p.count * 3);
+  for (let i = 0; i < p.count; i++) {
+    const k = f(p.getX(i), p.getY(i), p.getZ(i));
+    c[i * 3] = c[i * 3 + 1] = c[i * 3 + 2] = k;
+  }
+  g.setAttribute('color', new THREE.BufferAttribute(c, 3));
+  return g;
+}
+
 function mergeCones() {
-  const parts = [
-    new THREE.ConeGeometry(1.25, 2.2, 7).translate(0, 2.6, 0),
-    new THREE.ConeGeometry(1.0, 1.9, 7).translate(0, 3.5, 0),
-    new THREE.ConeGeometry(0.7, 1.6, 7).translate(0, 4.4, 0),
+  // Each tier: dark at its rim (in the shade of the tier above), lit at the
+  // tip. The whole tree is also lighter toward the top.
+  const tiers = [
+    [1.25, 2.2, 2.6],
+    [1.0, 1.9, 3.5],
+    [0.7, 1.6, 4.4],
   ];
+  const parts = tiers.map(([r, h, y]) =>
+    shadeGeometry(new THREE.ConeGeometry(r, h, 7).translate(0, y, 0), (x, vy) => {
+      const t = THREE.MathUtils.clamp((vy - (y - h / 2)) / h, 0, 1);
+      const tree = THREE.MathUtils.smoothstep(vy, 1.5, 5.2);
+      return (0.55 + 0.45 * Math.pow(t, 0.7)) * (0.78 + 0.22 * tree);
+    }));
   const merged = mergeGeometriesSimple(parts);
   merged.computeVertexNormals();
   return merged;
@@ -426,16 +468,20 @@ function mergeCones() {
 
 function mergeGeometriesSimple(geos) {
   const nonIndexed = geos.map((g) => (g.index ? g.toNonIndexed() : g));
+  const withColor = nonIndexed.every((g) => g.attributes.color);
   let total = 0;
   for (const g of nonIndexed) total += g.attributes.position.count;
   const pos = new Float32Array(total * 3);
+  const col = withColor ? new Float32Array(total * 3) : null;
   let o = 0;
   for (const g of nonIndexed) {
     pos.set(g.attributes.position.array, o);
+    if (col) col.set(g.attributes.color.array, o);
     o += g.attributes.position.array.length;
   }
   const out = new THREE.BufferGeometry();
   out.setAttribute('position', new THREE.BufferAttribute(pos, 3));
+  if (col) out.setAttribute('color', new THREE.BufferAttribute(col, 3));
   return out;
 }
 
