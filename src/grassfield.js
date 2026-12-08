@@ -1,5 +1,5 @@
 import * as THREE from 'three';
-import { RADIUS, SEA, terrainHeight, tuftGeometry } from './planet.js';
+import { RADIUS, SEA, terrainHeight, surfaceNormal, tuftGeometry } from './planet.js';
 import { addWind } from './wind.js';
 
 // Dense grass near the player.
@@ -58,17 +58,20 @@ const _s = new THREE.Vector3();
 const _m = new THREE.Matrix4();
 const _Y = new THREE.Vector3(0, 1, 0);
 const _c = new THREE.Color();
+const _gn = new THREE.Vector3();
 
 export class GrassField {
   constructor(clearDir = null, clearMeters = 1.4) {
-    const geo = tuftGeometry();
     const mat = addWind(new THREE.MeshStandardMaterial({ color: '#ffffff', roughness: 1 }), {
       amp: 0.16,
       height: 0.55,
       tint: true,
       fade: [FADE_START, FADE_END],
+      groundNormal: true,
     });
     this.buffers = [0, 1].map(() => {
+      const geo = tuftGeometry();
+      geo.setAttribute('aGroundN', new THREE.InstancedBufferAttribute(new Float32Array(MAX * 3), 3));
       const mesh = new THREE.InstancedMesh(geo, mat, MAX);
       mesh.count = 0;
       mesh.receiveShadow = true;
@@ -119,6 +122,7 @@ export class GrassField {
     const { target } = this.job;
     target.instanceMatrix.needsUpdate = true;
     target.instanceColor.needsUpdate = true;
+    target.geometry.attributes.aGroundN.needsUpdate = true;
     target.visible = true;
     this.buffers[this.active].visible = false;
     this.active = this.buffers.indexOf(target);
@@ -129,6 +133,7 @@ export class GrassField {
     const maxAng = FIELD_R / RADIUS;
     const cosMax = Math.cos(maxAng);
     const win = Math.ceil((maxAng * K) / STEP) + 2;
+    const gn = mesh.geometry.attributes.aGroundN;
     let n = 0;
     for (let f = 0; f < 6; f++) {
       const F = FACES[f];
@@ -140,6 +145,7 @@ export class GrassField {
       const jc = Math.round(v0 / STEP);
       for (let i = ic - win; i <= ic + win; i++) {
         for (let j = jc - win; j <= jc + win; j++) {
+          let haveN = false; // one ground normal per cell
           for (let k = 0; k < PER_CELL; k++) {
             const u = (i + hash(f, i, j, k * 3)) * STEP;
             const v = (j + hash(f, i, j, k * 3 + 1)) * STEP;
@@ -165,6 +171,11 @@ export class GrassField {
             mesh.setMatrixAt(n, _m);
             _c.setHSL(0.22 + hash(j, f, i, k) * 0.07, 0.6, 0.3 + hash(i, j, f, k) * 0.12);
             mesh.setColorAt(n, _c);
+            if (!haveN) {
+              surfaceNormal(_d, _gn);
+              haveN = true;
+            }
+            gn.setXYZ(n, _gn.x, _gn.y, _gn.z);
             n++;
           }
         }

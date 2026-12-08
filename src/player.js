@@ -12,8 +12,8 @@ const EYE = 1.65;
 const BODY_RADIUS = 0.35;
 const SENS = 0.0022;
 const STEP = 0.4; // rocks lower than this can be stepped onto
-const MAX_SLOPE = 0.74; // cos(~42 deg): steeper ground cannot be climbed
-const SLOW_FROM = 0.95; // cos(~18 deg): uphill slowdown starts here
+const MAX_SLOPE = 0.5; // cos(60 deg): steeper ground cannot be walked up
+const SLOW_FROM = 0.91; // cos(~25 deg): uphill slowdown starts here
 const SWIM_DEPTH = 1.3; // feet this far under the surface -> swimming
 const FLOAT_DEPTH = 1.38; // where the feet float when idle (eye just above water)
 
@@ -100,6 +100,7 @@ export class Player {
     if (this.swimming) speed = running ? SWIM_FAST : SWIM;
     else speed = (running ? RUN : WALK) * (wading ? 0.62 : 1);
 
+    let slowed = false;
     // Uphill slowdown: the closer the slope is to the limit, the slower you go up it.
     if (this.grounded && !this.swimming && moving) {
       _down.copy(this.groundNormal).addScaledVector(up, -this.groundNormal.dot(up));
@@ -108,22 +109,36 @@ export class Player {
         const uphill = Math.max(0, -_wish.dot(_down)); // 1 = straight uphill
         const steep = THREE.MathUtils.smoothstep(1 - this.groundNormal.dot(up), 1 - SLOW_FROM, 1 - MAX_SLOPE);
         speed *= 1 - uphill * steep * 0.8;
+        slowed = uphill * steep > 0.05;
       }
     }
 
     let vr = this.vel.dot(up);
     _vt.copy(this.vel).addScaledVector(up, -vr);
-    const accel = this.swimming ? 3.2 : this.grounded && !this.sliding ? 11 : 1.6;
-    _vt.lerp(_wish.multiplyScalar(speed), 1 - Math.exp(-accel * dt));
-
-    // Too steep: no walking uphill, slide down.
+    // On too-steep ground the legs cannot push uphill, only across or down.
     if (this.grounded && this.sliding) {
       _down.copy(this.groundNormal).addScaledVector(up, -this.groundNormal.dot(up));
       if (_down.lengthSq() > 1e-6) {
         _down.normalize();
-        const along = _vt.dot(_down);
-        if (along < 0) _vt.addScaledVector(_down, -along);
-        _vt.addScaledVector(_down, GRAVITY * (1 - this.groundNormal.dot(up)) * 2.2 * dt);
+        const up_ = _wish.dot(_down);
+        if (up_ < 0) _wish.addScaledVector(_down, -up_);
+      }
+    }
+    let accel = this.swimming ? 3.2 : this.grounded && !this.sliding ? 11 : 1.6;
+    if (this.grounded && this.sliding) accel = 0.8; // little grip: carried speed lasts
+    // Uphill with more speed than the slope allows: lose it gradually, so a
+    // run-up carries you further up.
+    else if (this.grounded && !this.swimming && slowed && _vt.length() > speed) accel = 2.5;
+    _vt.lerp(_wish.multiplyScalar(speed), 1 - Math.exp(-accel * dt));
+
+    // Too steep: gravity pulls you down the slope. Speed you carry in keeps
+    // you going up for a moment, then it runs out and you slide back.
+    if (this.grounded && this.sliding) {
+      _down.copy(this.groundNormal).addScaledVector(up, -this.groundNormal.dot(up));
+      if (_down.lengthSq() > 1e-6) {
+        _down.normalize();
+        const c = this.groundNormal.dot(up);
+        _vt.addScaledVector(_down, GRAVITY * Math.sqrt(1 - c * c) * dt);
       }
     }
 

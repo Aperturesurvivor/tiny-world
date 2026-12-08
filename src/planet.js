@@ -282,9 +282,17 @@ export function buildScatter(seed = 7, clearDir = null, clearMeters = 7) {
 
   // Grass tufts: dense, darker at the base, bending in the wind.
   const tuftCount = 46000;
+  const tuftGeo = tuftGeometry();
+  const tuftN = new THREE.InstancedBufferAttribute(new Float32Array(tuftCount * 3), 3);
+  tuftGeo.setAttribute('aGroundN', tuftN);
   const tufts = new THREE.InstancedMesh(
-    tuftGeometry(),
-    addWind(new THREE.MeshStandardMaterial({ color: '#ffffff', roughness: 1 }), { amp: 0.16, height: 0.55, tint: true }),
+    tuftGeo,
+    addWind(new THREE.MeshStandardMaterial({ color: '#ffffff', roughness: 1 }), {
+      amp: 0.16,
+      height: 0.55,
+      tint: true,
+      groundNormal: true,
+    }),
     tuftCount,
   );
   const tuftColor = new THREE.Color();
@@ -302,6 +310,7 @@ export function buildScatter(seed = 7, clearDir = null, clearMeters = 7) {
     tufts.setMatrixAt(placed, m);
     tuftColor.setHSL(0.22 + rand() * 0.07, 0.55 + rand() * 0.12, 0.3 + rand() * 0.12);
     tufts.setColorAt(placed, tuftColor);
+    tuftN.setXYZ(placed, n.x, n.y, n.z);
     placed++;
   }
   tufts.count = placed;

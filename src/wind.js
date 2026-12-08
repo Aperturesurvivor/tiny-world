@@ -2,15 +2,24 @@
 // across the land because the phase depends on each plant's world position.
 export const wind = { uTime: { value: 0 } };
 
-export function addWind(mat, { amp = 0.1, height = 1, tint = false, fade = null } = {}) {
+export function addWind(mat, { amp = 0.1, height = 1, tint = false, fade = null, groundNormal = false } = {}) {
   const a = amp.toFixed(4);
   const b = (amp * 0.6).toFixed(4);
   const hgt = height.toFixed(4);
   mat.onBeforeCompile = (shader) => {
     shader.uniforms.uTime = wind.uTime;
+    let vs = shader.vertexShader;
+    if (groundNormal) {
+      // Shade like the ground under the plant (per-instance world normal),
+      // so blades on a hill facing away from the sun are not lit.
+      vs = 'attribute vec3 aGroundN;\n' + vs.replace(
+        '#include <defaultnormal_vertex>',
+        '#include <defaultnormal_vertex>\n  transformedNormal = normalize(mat3(viewMatrix) * aGroundN);',
+      );
+    }
     shader.vertexShader =
       'uniform float uTime;\nvarying float vWindH;\n' +
-      shader.vertexShader.replace(
+      vs.replace(
         '#include <begin_vertex>',
         /* glsl */ `#include <begin_vertex>
         float hN = clamp(position.y / ${hgt}, 0.0, 1.0);
@@ -38,6 +47,6 @@ export function addWind(mat, { amp = 0.1, height = 1, tint = false, fade = null 
         );
     }
   };
-  mat.customProgramCacheKey = () => `wind-${a}-${hgt}-${tint}-${fade}`;
+  mat.customProgramCacheKey = () => `wind-${a}-${hgt}-${tint}-${fade}-${groundNormal}`;
   return mat;
 }
