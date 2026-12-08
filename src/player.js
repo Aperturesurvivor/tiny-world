@@ -276,7 +276,10 @@ export class Player {
     _qa.setFromAxisAngle(_axis.normalize(), step);
     this.up.applyQuaternion(_qa).normalize();
     this.forward.applyQuaternion(_qa);
-    // Keep the look direction: new forward is the look flattened, new pitch
+    // On the ground (or swimming) the view turns with gravity: the pitch
+    // against the horizon stays the same as you walk over the curve.
+    if (this.grounded || this.swimming) return;
+    // In the air, keep the look direction: new forward is the look flattened, new pitch
     // its angle above the horizon.
     const s = _look.dot(this.up);
     _tmp.copy(_look).addScaledVector(this.up, -s);
