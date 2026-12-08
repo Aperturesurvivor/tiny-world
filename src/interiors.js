@@ -364,8 +364,10 @@ export class Interiors {
       const back = z < 0 ? -1 : 1;
       const zf = z - back * 0.32;
       const top = rows * 0.45 + 0.2;
-      const zb = z - back * 0.03;
-      P.box(x0, x1, 0, top, Math.min(z, zb), Math.max(z, zb), COL.woodDark, SURF.wood);
+      // The back panel stands clear of the wall band and skirting (no
+      // two faces in one place).
+      const za = z - back * 0.06, zb = z - back * 0.09;
+      P.box(x0, x1, 0, top, Math.min(za, zb), Math.max(za, zb), COL.woodDark, SURF.wood);
       for (const x of [x0, x1 - 0.04]) P.box(x, x + 0.04, 0, top, Math.min(z, zf), Math.max(z, zf), COL.wood, SURF.wood);
       P.box(x0 - 0.02, x1 + 0.02, top, top + 0.05, Math.min(z, zf) - 0.02, Math.max(z, zf) + 0.02, COL.wood, SURF.wood);
       P.box(x0, x1, 0, 0.17, Math.min(zf, zf + back * 0.02), Math.max(zf, zf + back * 0.02), COL.woodDark, SURF.wood);
@@ -461,7 +463,7 @@ export class Interiors {
         shelf(-hw + 0.2, hw - 0.2, -hd, 4, books());
         for (const sx of [-1, 1]) {
           const x0 = sx < 0 ? -hw : hw - 0.34;
-          const bx0 = sx < 0 ? x0 : x0 + 0.31;
+          const bx0 = sx < 0 ? x0 + 0.06 : x0 + 0.25;
           P.box(bx0, bx0 + 0.03, 0, 2.0, -hd + 1.2, hd - 1.2, COL.woodDark, SURF.wood);
           for (const z of [-hd + 1.2, hd - 1.24]) P.box(x0, x0 + 0.34, 0, 2.0, z, z + 0.04, COL.wood, SURF.wood);
           for (let r = 0; r <= 4; r++) P.box(x0, x0 + 0.34, 0.17 + r * 0.45, 0.2 + r * 0.45, -hd + 1.2, hd - 1.2, COL.wood, SURF.wood);

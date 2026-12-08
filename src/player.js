@@ -206,6 +206,27 @@ export class Player {
       if (_diff.lengthSq() > (c.reach || 64)) continue;
       _diff.addScaledVector(newUp, -_diff.dot(newUp));
       const dx = _diff.length();
+      if (c.kind === 'poly') {
+        // Convex footprint (building quarter): push out through the side
+        // that is nearest.
+        if (fr > c.top + 1) continue;
+        let best = Infinity, bj = -1;
+        for (let j = 0; j < c.ns.length; j++) {
+          const pen = BODY_RADIUS - (this.pos.dot(c.ns[j]) - c.ds[j]);
+          if (pen <= 0) {
+            bj = -1;
+            best = -1;
+            break;
+          }
+          if (pen < best) (best = pen), (bj = j);
+        }
+        if (bj < 0) continue;
+        const nn = c.ns[bj];
+        this.pos.addScaledVector(nn, best);
+        const into = this.vel.dot(nn);
+        if (into < 0) this.vel.addScaledVector(nn, -into);
+        continue;
+      }
       if (c.kind === 'box') {
         // Upright box (room walls, furniture): low ones are stepped onto,
         // others push out along the side you are closest to.

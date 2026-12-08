@@ -454,7 +454,7 @@ export class Buildings {
     const supported = (x, L) => L > 0 && this.has(x, L - 1) && this.has(x, L);
     // Underside of a block with nothing below: a vault that drops toward
     // neighbours standing on something (round arch between towers).
-    const vault = (v, L, q, i) => {
+    const vault = (v, L, q, i, flat = false) => {
       const corners = [0, 1, 2, 3].map((j) => g.quads[q * 4 + j]);
       const wn = corners[(i + 1) % 4];
       const wp = corners[(i + 3) % 4];
@@ -478,7 +478,7 @@ export class Buildings {
         // ends gets a round arch (full drop at the ends, none in the
         // middle); one end only, a quarter arch. The inside blends the two.
         const g = (e0, e1, x) => (e0 && e1 ? Math.abs(2 * x - 1) : e0 ? 1 - x : e1 ? x : 0);
-        const f = Math.min(1, Math.max(s * g(fA, fC, t), t * g(fB, fC, s)));
+        const f = flat ? 0 : Math.min(1, Math.max(s * g(fA, fC, t), t * g(fB, fC, s)));
         return at(dir, r0 - ARCH * (1 - Math.sqrt(Math.max(0, 1 - f * f))));
       };
     };
@@ -1534,7 +1534,8 @@ export class Buildings {
         const c = center(q);
         if (floating) {
           const dark = houseCol(k, color).clone().multiplyScalar(0.72);
-          const f = vault(v, L, q, i);
+          // A flat ceiling; the arches are on the open sides (walls pass).
+          const f = vault(v, L, q, i, true);
           const grid = [];
           for (let a = 0; a <= AN; a++) {
             grid.push([]);
@@ -1704,15 +1705,29 @@ export class Buildings {
     this.pick.roof = out.roof.pick;
     this.pick.smooth = out.smooth.pick;
 
-    // Colliders: one round post per corner with a ground-floor block.
+    // Colliders: the footprint of every ground-floor block, one convex
+    // quarter (corner, edge middle, cell centre, edge middle) at a time, so
+    // walls are solid right up to the corners.
     for (const k of this.blocks.keys()) {
       const v = Math.floor(k / 64), L = k % 64;
       if (L !== 0) continue;
-      let r = 0;
-      const nb = g.neighbors[v];
-      for (const w of nb) r += P(v).distanceTo(mid(v, w));
-      r = (r / nb.length) * this.datum.get(k) * 0.95;
-      this.colliders.push({ kind: 'tree', p: P(v).multiplyScalar(this.datum.get(k)), r });
+      const D = this.datum.get(k);
+      for (const qi of g.vertQuads[v]) {
+        const q = qi >> 2, i = qi & 3;
+        const corners = [0, 1, 2, 3].map((j) => g.quads[q * 4 + j]);
+        const pts = [P(v), mid(v, corners[(i + 1) % 4]), center(q), mid(corners[(i + 3) % 4], v)].map((d) => d.multiplyScalar(D));
+        const cen = pts.reduce((a, b) => a.add(b), new THREE.Vector3()).multiplyScalar(0.25);
+        const up = cen.clone().normalize();
+        const ns = [], ds = [];
+        for (let j = 0; j < 4; j++) {
+          const a = pts[j], b = pts[(j + 1) % 4];
+          const n = new THREE.Vector3().subVectors(b, a).cross(up).normalize();
+          if (n.dot(cen.clone().sub(a)) > 0) n.negate();
+          ns.push(n);
+          ds.push(n.dot(a));
+        }
+        this.colliders.push({ kind: 'poly', p: cen, ns, ds, top: D + LEVEL_H });
+      }
     }
   }
 
