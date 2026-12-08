@@ -12,9 +12,9 @@ import fs from 'fs';
 import { buildGrid } from '../src/grid.js';
 import { terrainHeight, setTerrainOffset, findSpawn, tangentBasis, RADIUS } from '../src/planet.js';
 import { TerrainEdit } from '../src/terrainedit.js';
-import { PLAN, streetSamples, distToLine, piazzaE } from '../src/townplan.js';
+import { PLAN, streetSamples, distToLine, piazzaE, streetDist } from '../src/townplan.js';
 
-const VERSION = 2;
+const VERSION = 3;
 const g = buildGrid();
 const spawn = findSpawn();
 const east = new THREE.Vector3();
@@ -184,13 +184,17 @@ for (const [ri, row] of PLAN.rows.entries()) {
     v = best;
   }
   // Deep rows: a second corner behind each front one.
-  if (row.depth >= 5) {
+  // (shallow rows: a lower back wing on some houses, clear of streets)
+  if (row.depth >= 3.5) {
     for (const c of cs.slice()) {
+      if (row.depth < 5 && hash(ri, c.v, 6) < 0.45) continue;
       let best = -1, bo = 0;
       for (const w of g.neighbors[c.v]) {
         if (!XY.has(w) || taken.has(w) || open(w) || cs.some((x) => x.v === w)) continue;
         const [tw, ow] = tOf(w);
-        if (ow > c.o + 1.8 && ow < row.depth + 1 && Math.abs(tw - c.t) < 2 && ow > bo) (bo = ow), (best = w);
+        const [wx, wy] = XY.get(w);
+        if (row.depth < 5 && streetDist(wx, wy) < 3.2) continue;
+        if (ow > c.o + 1.8 && ow < Math.max(row.depth, 4.5) + 1 && Math.abs(tw - c.t) < 2 && ow > bo) (bo = ow), (best = w);
       }
       if (best >= 0) {
         const [tw, ow] = tOf(best);
@@ -207,7 +211,7 @@ for (const [ri, row] of PLAN.rows.entries()) {
   let i = 0, hi = 0;
   let prevColor = -1, prevLevels = -1;
   while (i < fronts.length) {
-    const wide = hash(ri, hi, 1) < 0.2 && i + 1 < fronts.length ? 2 : 1;
+    const wide = hash(ri, hi, 1) < 0.36 && i + 1 < fronts.length ? 2 : 1;
     const members = fronts.slice(i, i + wide);
     i += wide;
     for (const m of members.slice()) {
@@ -227,11 +231,20 @@ for (const [ri, row] of PLAN.rows.entries()) {
     const inPz = Math.hypot((fx - pz.c[0]) / pz.rx, (fy - pz.c[1]) / pz.ry) < 1.3;
     const padH = inPz ? pzH : s.d < 6 ? s.h : terrainHeight(dirAt(fx, fy));
     houses.push({ row: row.name, members, color, levels, padH });
+    // Shape: not every corner of a house has the same height. Some houses
+    // get a taller corner (a small tower), some a back wing that is lower
+    // or taller than the front.
+    const shape = hash(ri, hi, 4);
+    const tallFront = members.filter((m) => !m.back).length > 1 && shape < 0.3 ? members[hash(ri, hi, 5) < 0.5 ? 0 : 1].v : -1;
+    const backDelta = row.depth < 5 ? -1 : shape >= 0.3 && shape < 0.6 ? -1 : shape >= 0.6 && shape < 0.78 ? 1 : 0;
     for (const m of members) {
       taken.add(m.v);
       // Arcade: every other front corner on the quay has an open ground floor.
       const open = row.arcade && !m.back && hi % 2 === 1 && members.length > 1;
-      for (let L = open ? 1 : 0; L < levels; L++) blocks.push([m.v, L, color]);
+      let n = levels;
+      if (m.v === tallFront) n = levels + 1;
+      if (m.back) n = Math.max(1, levels + backDelta);
+      for (let L = open ? 1 : 0; L < n; L++) blocks.push([m.v, L, color]);
     }
     hi++;
   }

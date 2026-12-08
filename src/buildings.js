@@ -1044,19 +1044,19 @@ export class Buildings {
         } else if (canopy === 'vine') {
           // Flowering vine over the door.
           const bc = BLOOM[Math.floor(hash(w.id, 41) * 2) === 0 ? 1 : 4];
-          for (let j = 0; j < 46; j++) {
-            const a = (j / 45) * Math.PI;
-            const rr = 0.85 + hash(w.id, j, 42) * 0.35;
+          for (let j = 0; j < 110; j++) {
+            const a = (hash(w.id, j, 40) * 1.04 - 0.02) * Math.PI;
+            const rr = 0.82 + hash(w.id, j, 42) * 0.38;
             const p = at(cdir, topY - 0.35)
               .addScaledVector(u, Math.cos(a) * rr)
               .addScaledVector(up, Math.sin(a) * rr * 0.75 + 0.05)
               .addScaledVector(nrm, 0.08 + hash(w.id, j, 43) * 0.1);
-            gem(out.detail, p, 0.11 + hash(w.id, j, 44) * 0.05, hash(w.id, j, 45) < 0.55 ? bc : LEAF[j % 3]);
+            gem(out.detail, p, 0.07 + hash(w.id, j, 44) * 0.04, hash(w.id, j, 45) < 0.5 ? bc : LEAF[j % 3]);
           }
           for (const sx of [-1, 1])
-            for (let j = 0; j < 8; j++) {
-              const p = at(cdir, r0 + 0.1 + j * 0.25).addScaledVector(u, sx * (0.95 + hash(w.id, j, sx + 47) * 0.1)).addScaledVector(nrm, 0.08);
-              gem(out.detail, p, 0.1, LEAF[(j + 1) % 3]);
+            for (let j = 0; j < 20; j++) {
+              const p = at(cdir, r0 + 0.1 + j * 0.1).addScaledVector(u, sx * (0.9 + hash(w.id, j, sx + 47) * 0.16)).addScaledVector(nrm, 0.06 + hash(w.id, j, sx + 48) * 0.08);
+              gem(out.detail, p, 0.07, LEAF[(j + 1) % 3]);
             }
         }
         if (shop && !shopDone.has(clusterOf.get(w.k))) {
@@ -1104,12 +1104,19 @@ export class Buildings {
           panel(out.detail, cd, wy + wh + 0.52, 0.07, 0.14 + hash(w.id, j, 51) * 0.04, 0.05, shop.b);
         }
         // Goods on a stand outside.
+        // (legs reach down to the street below the floor)
         const sp = at(cdir, r0).addScaledVector(nrm, 0.42);
-        bx(out.detail, sp, ww * 0.42, 0.24, 0.55, WOOD, true);
+        const gr = Math.min(r0, groundAt(sp)) - 0.05;
+        const standTop = Math.max(r0, gr + 0.75);
+        const sb = at(cdir, standTop - 0.12).addScaledVector(nrm, 0.42);
+        bx(out.detail, sb, ww * 0.42, 0.26, 0.12, WOOD, true);
+        for (const lx of [-1, 1])
+          for (const lz of [-1, 1])
+            bx(out.detail, at(cdir, gr).addScaledVector(nrm, 0.42 + lz * 0.2).addScaledVector(u, lx * (ww * 0.42 - 0.05)), 0.03, 0.03, standTop - gr - 0.12, WOOD_DARK);
         for (let j = 0; j < 9; j++) {
-          const p = sp
-            .clone()
-            .addScaledVector(up, 0.6)
+          const p = at(cdir, standTop)
+            .addScaledVector(nrm, 0.42)
+            .addScaledVector(up, 0.06)
             .addScaledVector(u, (j / 8 - 0.5) * ww * 0.72)
             .addScaledVector(nrm, (hash(w.id, j, 52) - 0.5) * 0.25);
           gem(out.detail, p, 0.08 + hash(w.id, j, 53) * 0.04, shop.icon[j % shop.icon.length]);
@@ -1229,21 +1236,30 @@ export class Buildings {
       if (w.L === 0 && !isDoor && !shop && len > 1.2 && hash(w.id, 61) < st.ivy) {
         const sx = (hash(w.id, 62) < 0.5 ? -1 : 1) * (len / 2 - 0.35);
         const hgt = Math.min(2.2 + hash(w.id, 63) * 2.6, this.has(w.v, 1) ? 4.8 : 2.5);
-        const n = Math.round(hgt * 14);
-        for (let j = 0; j < n; j++) {
-          const t = hash(w.id, j, 64);
-          const y = t * hgt;
-          const spread = 0.25 + 0.55 * Math.sin(Math.min(1, y / hgt + 0.15) * Math.PI) * (st.vine ? 1.2 : 1);
-          const x = sx + (hash(w.id, j, 65) - 0.5) * 2 * spread - Math.sign(sx) * 0.15;
-          const p = at(cdir, r0 + y).addScaledVector(u, x).addScaledVector(nrm, 0.07 + hash(w.id, j, 66) * 0.08);
-          const bloom = st.vine && hash(w.id, j, 67) < 0.45;
-          gem(out.detail, p, 0.1 + hash(w.id, j, 68) * 0.05, bloom ? BLOOM[hash(w.id, 69) < 0.5 ? 1 : 4] : LEAF[j % 3]);
+        // A woody stem, then clumps of small leaves around it.
+        const stemX = sx - Math.sign(sx) * 0.1;
+        bx(out.detail, at(cdir, r0 - 0.2).addScaledVector(u, stemX).addScaledVector(nrm, 0.05), 0.035, 0.035, hgt * 0.8, WOOD_DARK);
+        const nc = Math.round(hgt * 4.5);
+        let j = 0;
+        for (let c = 0; c < nc; c++) {
+          const y = 0.25 + hash(w.id, c, 64) * (hgt - 0.25);
+          const spread = 0.12 + 0.42 * Math.sin(Math.min(1, y / hgt + 0.2) * Math.PI) * (st.vine ? 1.25 : 1);
+          const cx = stemX + (hash(w.id, c, 65) - 0.5) * 2 * spread;
+          const bloomy = st.vine && hash(w.id, c, 67) < 0.5;
+          for (let m = 0; m < 6; m++, j++) {
+            const p = at(cdir, r0 + y + (hash(w.id, j, 70) - 0.5) * 0.3)
+              .addScaledVector(u, cx + (hash(w.id, j, 71) - 0.5) * 0.3)
+              .addScaledVector(nrm, 0.06 + hash(w.id, j, 66) * 0.1);
+            const bloom = bloomy && m % 2 === 0;
+            gem(out.detail, p, 0.065 + hash(w.id, j, 68) * 0.035, bloom ? BLOOM[hash(w.id, 69) < 0.5 ? 1 : 4] : LEAF[j % 3]);
+          }
         }
       }
     }
 
     // Roofs, and undersides of blocks with nothing below.
     const pergolaDone = new Set();
+    const pillarAt = new Set();
     for (const [k, color] of this.blocks) {
       const v = Math.floor(k / 64), L = k % 64;
       setCur(k);
@@ -1277,6 +1293,22 @@ export class Buildings {
           for (let a = 0; a < AN; a++)
             for (let b = 0; b < AN; b++)
               quad(out.wall, grid[a][b], grid[a][b + 1], grid[a + 1][b + 1], grid[a + 1][b], dark, { v, L, add: [v, L - 1] });
+          // A column under each outer corner of an open ground floor.
+          if (!corners.every((x) => same(x, L, k)) && !pillarAt.has(q)) {
+            pillarAt.add(q);
+            up.copy(cur.up);
+            u.copy(mA).sub(pv);
+            u.addScaledVector(up, -u.dot(up)).normalize();
+            nrm.crossVectors(u, up);
+            const pc = pv.clone().lerp(c, 0.86).normalize();
+            const topR = grid[AN][AN].clone().sub(at(pc, r0)).dot(up) + r0;
+            const gr = groundAt(at(pc, r0)) - 0.3;
+            const sc = STONE.clone().multiplyScalar(1.05);
+            bx(out.detail, at(pc, gr), 0.2, 0.2, topR - gr, sc, true);
+            bx(out.detail, at(pc, topR - 0.22), 0.28, 0.28, 0.22, STONE, true);
+            bx(out.detail, at(pc, gr), 0.27, 0.27, 0.62 + (r0 - LEVEL_H - gr > 0 ? r0 - LEVEL_H - gr : 0), STONE_DARK, true);
+            this.colliders.push({ kind: 'tree', p: at(pc, r0 - LEVEL_H + 0.5), r: 0.3 });
+          }
         }
         if (!hasRoof) continue;
         const full = corners.map((x) => same(x, L, k));
@@ -1345,9 +1377,14 @@ export class Buildings {
           for (const [x, z] of [[-e, -e], [e, -e], [e, e], [-e, e]]) bx(out.detail, top(x, z), 0.05, 0.05, h, WOOD_DARK, true);
           for (const z of [-e, e]) bx(out.detail, top(0, z).addScaledVector(up, h), e + 0.15, 0.05, 0.09, WOOD_DARK, true);
           for (let j = 0; j < 7; j++) bx(out.detail, top(-e + (2 * e * j) / 6, 0).addScaledVector(up, h + 0.09), 0.03, e + 0.18, 0.06, WOOD, true);
-          for (let j = 0; j < 34; j++) {
-            const p = top((hash(v, j, 71) - 0.5) * 2.2, (hash(v, j, 72) - 0.5) * 2.2).addScaledVector(up, h + 0.18 + hash(v, j, 73) * 0.1);
-            gem(out.detail, p, 0.14 + hash(v, j, 74) * 0.06, hash(v, j, 75) < 0.25 ? BLOOM[4] : LEAF[j % 3]);
+          for (let j = 0; j < 90; j++) {
+            const p = top((hash(v, j, 71) - 0.5) * 2.3, (hash(v, j, 72) - 0.5) * 2.3).addScaledVector(up, h + 0.14 + hash(v, j, 73) * 0.14);
+            gem(out.detail, p, 0.09 + hash(v, j, 74) * 0.05, hash(v, j, 75) < 0.22 ? BLOOM[4] : LEAF[j % 3]);
+          }
+          // Vine up one post.
+          for (let j = 0; j < 24; j++) {
+            const p = top(-e + (hash(v, j, 76) - 0.5) * 0.2, -e + (hash(v, j, 77) - 0.5) * 0.2).addScaledVector(up, (j / 24) * h);
+            gem(out.detail, p, 0.08, LEAF[j % 3]);
           }
           bx(out.detail, top(0, 0), 0.05, 0.05, 0.7, IRON, true);
           bx(out.detail, top(0, 0).addScaledVector(up, 0.7), 0.36, 0.36, 0.05, TRIM, true);
@@ -1366,7 +1403,8 @@ export class Buildings {
           }
         }
       }
-      // A chimney on some tops.
+      // A chimney on some tops (smoke from some of them).
+      const smoke = (p) => hash(v * 7 + 3, L, 93) < 0.5 && this.chimneys.push(p);
       if (hash(v, L, 11) < st.chimneyRate) {
         const off = 0.55;
         const cp = pv.clone().addScaledVector(u, off / D).normalize();
@@ -1381,18 +1419,18 @@ export class Buildings {
           bx(out.detail, at(cp, topR), s2 + 0.06, s2 + 0.06, 0.06, TRIM);
           for (const sx of [-1, 1]) bx(out.detail, at(cp, topR + 0.06).addScaledVector(u, sx * 0.18), 0.04, s2, 0.22, cc);
           bx(out.detail, at(cp, topR + 0.28), s2 + 0.1, s2 + 0.1, 0.07, roofCol);
-          this.chimneys.push(at(cp, topR + 0.4));
+          smoke(at(cp, topR + 0.4));
         } else if (st.chimney === 'pot') {
           // Square stack with round clay pots.
           bx(out.detail, at(cp, bot), 0.32, 0.22, topR - bot, STONE.clone().multiplyScalar(1.1));
           bx(out.detail, at(cp, topR), 0.36, 0.26, 0.08, STONE_DARK);
           for (const sx of [-0.15, 0.15]) bx(out.detail, at(cp, topR + 0.08).addScaledVector(u, sx), 0.08, 0.08, 0.32, POT, true);
-          this.chimneys.push(at(cp, topR + 0.45));
+          smoke(at(cp, topR + 0.45));
         } else {
           const s2 = 0.22;
           bx(out.detail, at(cp, bot), s2, s2, topR - bot, STONE.clone().multiplyScalar(1.1));
           bx(out.detail, at(cp, topR), s2 + 0.04, s2 + 0.04, 0.06, STONE_DARK);
-          this.chimneys.push(at(cp, topR + 0.1));
+          smoke(at(cp, topR + 0.1));
         }
       }
     }
